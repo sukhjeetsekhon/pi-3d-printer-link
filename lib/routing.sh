@@ -46,9 +46,34 @@ configure_nat() {
     else
         log_warn "iptables not found; NetworkManager 'shared' mode will handle basic NAT automatically."
     fi
+
+    # Allow Tailscale -> NetworkManager shared hotspot in nftables (nm-shared-* rejects new inbound connections by default)
+    if command -v nft &>/dev/null; then
+        for tbl in $(nft list tables ip 2>/dev/null | awk '/nm-shared-/{print $3}'); do
+            local iface="${tbl#nm-shared-}"
+            if ! nft list chain ip "$tbl" filter_forward 2>/dev/null | grep -q 'iifname "tailscale0"'; then
+                nft insert rule ip "$tbl" filter_forward iifname "tailscale0" oifname "$iface" accept 2>/dev/null || true
+                log_success "Allowed tailscale0 -> $iface in nftables table $tbl."
+            fi
+        done
+
+        # Persist across reboots / hotspot restarts via NetworkManager dispatcher
+        mkdir -p /etc/NetworkManager/dispatcher.d
+        cat > /etc/NetworkManager/dispatcher.d/99-pi-link-tailscale << 'EOF'
+#!/bin/sh
+IFACE="$1"
+ACTION="$2"
+if [ "$ACTION" = "up" ] && nft list table ip "nm-shared-$IFACE" >/dev/null 2>&1; then
+    if ! nft list chain ip "nm-shared-$IFACE" filter_forward 2>/dev/null | grep -q 'iifname "tailscale0"'; then
+        nft insert rule ip "nm-shared-$IFACE" filter_forward iifname "tailscale0" oifname "$IFACE" accept
+    fi
+fi
+EOF
+        chmod +x /etc/NetworkManager/dispatcher.d/99-pi-link-tailscale
+    fi
 }
 
 teardown_routing() {
     log_info "Restoring sysctl and removing custom NAT rules..."
-    rm -f "$SYSCTL_CONF"
+    rm -f "$SYSCTL_CONF" /etc/NetworkManager/dispatcher.d/99-pi-link-tailscale
 }
