@@ -64,6 +64,7 @@ DASHBOARD_HTML = """<!doctype html>
         <div class="btns">
           <button onclick="startPickCorners()">Select 4 Bed Corners</button>
           <button onclick="postAction('/api/calibrate')">Calibrate Empty Bed</button>
+          <button class="secondary" onclick="postAction('/api/calibrate-back-wall')">Calibrate Back Wall (Bed Low)</button>
           <button class="secondary" onclick="postAction('/api/check-bed')">Check Bed Now</button>
           <button class="danger" onclick="postAction('/api/pause')">Pause Print</button>
         </div>
@@ -74,6 +75,7 @@ DASHBOARD_HTML = """<!doctype html>
         <div class="row"><span>Printer State</span><span id="state" class="badge">...</span></div>
         <div class="row"><span>Progress</span><span id="progress">0%</span></div>
         <div class="row"><span>Nozzle / Bed / Chamber</span><span id="temps">-</span></div>
+        <div class="row"><span>Bed Visible</span><span id="bed_visible" class="badge">...</span></div>
         <div class="row"><span>Bed Clear</span><span id="bed_clear" class="badge">...</span></div>
         <div class="row">
           <span>Bed Diff Threshold (<span id="thresh-val">1.5%</span>)</span>
@@ -146,9 +148,15 @@ DASHBOARD_HTML = """<!doctype html>
       document.getElementById('temps').textContent =
         `${d.telemetry.nozzle_temper.toFixed(1)}°C / ${d.telemetry.bed_temper.toFixed(1)}°C / ${d.telemetry.chamber_temper.toFixed(1)}°C`;
 
+      const visEl = document.getElementById('bed_visible');
+      if (d.bed_clear.bed_visible === true) { visEl.textContent = 'IN VIEW'; visEl.className = 'badge ok'; }
+      else if (d.bed_clear.bed_visible === false) { visEl.textContent = 'OUT OF VIEW (TOO LOW)'; visEl.className = 'badge warn'; }
+      else { visEl.textContent = 'UNKNOWN'; visEl.className = 'badge'; }
+
       const bedEl = document.getElementById('bed_clear');
       const pct = ((d.bed_clear.changed_ratio || 0) * 100).toFixed(1);
-      if (d.bed_clear.is_clear === true) { bedEl.textContent = `CLEAR (${pct}%)`; bedEl.className = 'badge ok'; }
+      if (d.bed_clear.bed_visible === false) { bedEl.textContent = `UNKNOWN (BACK WALL ${pct}%)`; bedEl.className = 'badge warn'; }
+      else if (d.bed_clear.is_clear === true) { bedEl.textContent = `CLEAR (${pct}%)`; bedEl.className = 'badge ok'; }
       else if (d.bed_clear.is_clear === false) { bedEl.textContent = `OCCUPIED (${pct}%)`; bedEl.className = 'badge warn'; }
       else { bedEl.textContent = 'UNCALIBRATED'; bedEl.className = 'badge'; }
 
@@ -218,6 +226,13 @@ def create_app(service: "MonitorService") -> FastAPI:
     @app.post("/api/calibrate")
     def calibrate_bed() -> dict:
         ok, msg = service.calibrate_empty_bed()
+        if not ok:
+            raise HTTPException(status_code=503, detail=msg)
+        return {"ok": True, "message": msg}
+
+    @app.post("/api/calibrate-back-wall")
+    def calibrate_back_wall() -> dict:
+        ok, msg = service.calibrate_back_wall()
         if not ok:
             raise HTTPException(status_code=503, detail=msg)
         return {"ok": True, "message": msg}

@@ -48,6 +48,7 @@ class MonitorConfig(BaseModel):
 
     # Storage & notifications
     reference_image_path: str = str(DEFAULT_DATA_DIR / "empty_bed.jpg")
+    back_wall_image_path: str = str(DEFAULT_DATA_DIR / "back_wall.jpg")
     discord_webhook_url: Optional[str] = None
     ntfy_url: Optional[str] = None
     generic_webhook_url: Optional[str] = None

@@ -40,6 +40,7 @@ class MonitorService:
         )
         self.bed_detector = BedClearDetector(
             reference_path=config.reference_image_path,
+            back_wall_path=config.back_wall_image_path,
             roi=config.bed_roi,
             polygon=config.bed_polygon,
             diff_threshold=config.bed_diff_threshold,
@@ -54,8 +55,10 @@ class MonitorService:
         self.latest_snapshot_jpeg: Optional[bytes] = None
         self.last_bed_result = BedClearResult(
             is_clear=None,
+            bed_visible=None,
             changed_ratio=0.0,
             calibrated=self.bed_detector.calibrated,
+            back_wall_calibrated=self.bed_detector.back_wall_calibrated,
             message="Pending first check",
         )
         self.last_spaghetti_result = SpaghettiResult(
@@ -126,8 +129,19 @@ class MonitorService:
             return False, "Could not capture camera frame for calibration"
         self.bed_detector.calibrate(frame)
         self.last_bed_result = self.bed_detector.check(frame)
+        self.events.publish_state("bed_visible", True)
         self.events.publish_state("bed_clear", bool(self.last_bed_result.is_clear))
         return True, f"Saved empty-bed reference to {self.config.reference_image_path}"
+
+    def calibrate_back_wall(self) -> tuple[bool, str]:
+        frame = self._capture_frame(ensure_light=True)
+        if frame is None:
+            return False, "Could not capture camera frame for back-wall calibration"
+        self.bed_detector.calibrate_back_wall(frame)
+        self.last_bed_result = self.bed_detector.check(frame)
+        self.events.publish_state("bed_visible", False)
+        self.events.publish_state("bed_clear", "unknown")
+        return True, f"Saved back-wall reference to {self.config.back_wall_image_path}"
 
     def run_bed_clear_check(self, force: bool = False) -> BedClearResult:
         frame = self._capture_frame(ensure_light=force or self.p1s.telemetry.gcode_state in ("IDLE", "FINISH", "UNKNOWN"))
@@ -135,8 +149,9 @@ class MonitorService:
             return self.last_bed_result
         res = self.bed_detector.check(frame)
         self.last_bed_result = res
-        if res.is_clear is not None:
-            self.events.publish_state("bed_clear", res.is_clear)
+        if res.bed_visible is not None:
+            self.events.publish_state("bed_visible", res.bed_visible)
+        self.events.publish_state("bed_clear", "unknown" if res.is_clear is None else res.is_clear)
         return res
 
     def _loop(self) -> None:

@@ -25,7 +25,8 @@ def _make_bed_frame(with_object: bool = False) -> np.ndarray:
 
 def test_bed_clear_detector(tmp_path: Path) -> None:
     ref_path = tmp_path / "empty_bed.jpg"
-    detector = BedClearDetector(reference_path=ref_path, diff_threshold=0.05)
+    wall_path = tmp_path / "back_wall.jpg"
+    detector = BedClearDetector(reference_path=ref_path, back_wall_path=wall_path, diff_threshold=0.05)
 
     empty = _make_bed_frame(with_object=False)
     uncal = detector.check(empty)
@@ -35,10 +36,12 @@ def test_bed_clear_detector(tmp_path: Path) -> None:
     detector.calibrate(empty)
     clear_res = detector.check(empty)
     assert clear_res.calibrated is True
+    assert clear_res.bed_visible is True
     assert clear_res.is_clear is True
 
     occupied = _make_bed_frame(with_object=True)
     occ_res = detector.check(occupied)
+    assert occ_res.bed_visible is True
     assert occ_res.is_clear is False
     assert occ_res.changed_ratio > 0.05
 
@@ -46,6 +49,15 @@ def test_bed_clear_detector(tmp_path: Path) -> None:
     detector.set_polygon([(0.20, 0.35), (0.80, 0.30), (0.90, 0.88), (0.10, 0.85)])
     assert detector.check(empty).is_clear is True
     assert detector.check(occupied).is_clear is False
+
+    # Back-wall / bed-too-low detection test
+    back_wall = np.full((360, 640, 3), 25, dtype=np.uint8)
+    back_wall[120:140, 100:540] = 110  # Horizontal chamber rib/seam
+    detector.calibrate_back_wall(back_wall)
+    wall_res = detector.check(back_wall)
+    assert wall_res.back_wall_calibrated is True
+    assert wall_res.bed_visible is False
+    assert wall_res.is_clear is None
 
 
 def test_spaghetti_rolling_window_and_stages(tmp_path: Path) -> None:
