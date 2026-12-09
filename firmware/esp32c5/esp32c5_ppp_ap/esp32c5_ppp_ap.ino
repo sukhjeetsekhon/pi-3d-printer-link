@@ -4,14 +4,12 @@
  * Allows a Raspberry Pi (running pppd over /dev/ttyACM0) to use the XIAO ESP32-C5
  * as a dedicated 2.4GHz Access Point for a Bambu Lab P1S without needing USB-OTG.
  *
- * Network topology:
- *   Pi (Tailscale Subnet Router: 192.168.4.0/24 via ppp0)
- *     <-- USB-Serial PPP (10.64.64.1 <-> 10.64.64.2) -->
- *   XIAO ESP32-C5 (LwIP IPv4 Forwarding: 192.168.4.1/24 SoftAP)
- *     <-- 2.4GHz Wi-Fi (Ch 6, WPA2-PSK) -->
- *   Bambu Lab P1S (192.168.4.x)
+ * Wi-Fi SSID, password, and channel are stored in NVS (Preferences) and can be
+ * updated over USB-Serial without recompiling via:
+ *   PILINK_CFG:<ssid>\t<password>\t<channel>\n
  */
 
+#include <Preferences.h>
 #include <WiFi.h>
 #include "esp_log.h"
 #include "esp_wifi.h"
@@ -20,10 +18,14 @@
 #include "netif/ppp/pppapi.h"
 #include "netif/ppp/pppos.h"
 
-// Default 2.4GHz AP credentials (matching pi-link defaults)
-static const char *AP_SSID = "Bambu-Pi-Link";
-static const char *AP_PASS = "bambulab123";
-static const uint8_t AP_CHANNEL = 6; // 2.4GHz channel 6
+static const char *DEFAULT_AP_SSID = "Bambu-Pi-Link";
+static const char *DEFAULT_AP_PASS = "bambulab123";
+static const uint8_t DEFAULT_AP_CHANNEL = 6; // 2.4GHz channel 6
+
+static Preferences prefs;
+static String ap_ssid;
+static String ap_pass;
+static uint8_t ap_channel = DEFAULT_AP_CHANNEL;
 
 static ppp_pcb *ppp = nullptr;
 static struct netif ppp_netif;
@@ -63,13 +65,68 @@ static void ppp_status_cb(ppp_pcb *pcb, int err_code, void *ctx) {
   }
 }
 
+static void handle_config_command(const String &line) {
+  // Format: PILINK_CFG:<ssid>\t<password>\t<channel>
+  String payload = line.substring(11);
+  payload.trim();
+
+  int tab1 = payload.indexOf('\t');
+  int tab2 = (tab1 >= 0) ? payload.indexOf('\t', tab1 + 1) : -1;
+  if (tab1 < 0) {
+    Serial.println("PILINK_CFG_ERR:invalid_format");
+    return;
+  }
+
+  String new_ssid = payload.substring(0, tab1);
+  String new_pass = (tab2 >= 0) ? payload.substring(tab1 + 1, tab2) : payload.substring(tab1 + 1);
+  uint8_t new_chan = DEFAULT_AP_CHANNEL;
+  if (tab2 >= 0) {
+    int parsed = payload.substring(tab2 + 1).toInt();
+    if (parsed >= 1 && parsed <= 13) {
+      new_chan = static_cast<uint8_t>(parsed);
+    }
+  }
+
+  if (new_ssid.length() == 0 || new_ssid.length() > 32) {
+    Serial.println("PILINK_CFG_ERR:invalid_ssid");
+    return;
+  }
+  if (new_pass.length() < 8 || new_pass.length() > 63) {
+    Serial.println("PILINK_CFG_ERR:password_min_8_chars");
+    return;
+  }
+
+  prefs.begin("pilink", false);
+  prefs.putString("ssid", new_ssid);
+  prefs.putString("pass", new_pass);
+  prefs.putUChar("chan", new_chan);
+  prefs.end();
+
+  Serial.println("PILINK_CFG_OK");
+  Serial.flush();
+  delay(250);
+  ESP.restart();
+}
+
 void setup() {
   // Silence ESP-IDF logs on Serial so they never corrupt the PPP stream
   esp_log_level_set("*", ESP_LOG_NONE);
 
   Serial.begin(921600);
+  Serial.setTimeout(100);
   Serial.setTxBufferSize(2048);
   Serial.setRxBufferSize(2048);
+
+  // Load SoftAP credentials from NVS (or fall back to defaults)
+  prefs.begin("pilink", true);
+  ap_ssid = prefs.getString("ssid", DEFAULT_AP_SSID);
+  ap_pass = prefs.getString("pass", DEFAULT_AP_PASS);
+  ap_channel = prefs.getUChar("chan", DEFAULT_AP_CHANNEL);
+  prefs.end();
+
+  if (ap_channel < 1 || ap_channel > 13) {
+    ap_channel = DEFAULT_AP_CHANNEL;
+  }
 
   // Configure 2.4GHz SoftAP for Bambu P1S
   WiFi.mode(WIFI_AP);
@@ -78,7 +135,7 @@ void setup() {
     IPAddress(192, 168, 4, 1),
     IPAddress(255, 255, 255, 0)
   );
-  WiFi.softAP(AP_SSID, AP_PASS, AP_CHANNEL, 0, 4);
+  WiFi.softAP(ap_ssid.c_str(), ap_pass.c_str(), ap_channel, 0, 4);
 
   // Keep Wi-Fi responsive (disable power-save on AP)
   esp_wifi_set_ps(WIFI_PS_NONE);
@@ -97,6 +154,21 @@ void loop() {
 
   int avail = Serial.available();
   if (avail > 0) {
+    int peeked = Serial.peek();
+    // Normal PPP frames start with 0x7E ('~'); ASCII 'P' or '\n'/'\r' indicates a config command
+    if (!ppp_connected && (peeked == 'P' || peeked == '\n' || peeked == '\r')) {
+      String line = Serial.readStringUntil('\n');
+      line.trim();
+      if (line.startsWith("PILINK_CFG:")) {
+        handle_config_command(line);
+        return;
+      }
+      if (line.length() > 0 && ppp != nullptr) {
+        pppos_input_tcpip(ppp, reinterpret_cast<const uint8_t *>(line.c_str()), line.length());
+      }
+      return;
+    }
+
     int to_read = avail > static_cast<int>(sizeof(rx_buf)) ? static_cast<int>(sizeof(rx_buf)) : avail;
     int n = Serial.readBytes(rx_buf, to_read);
     if (n > 0 && ppp != nullptr) {
