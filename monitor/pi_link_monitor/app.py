@@ -41,6 +41,7 @@ class MonitorService:
         self.bed_detector = BedClearDetector(
             reference_path=config.reference_image_path,
             roi=config.bed_roi,
+            polygon=config.bed_polygon,
             diff_threshold=config.bed_diff_threshold,
         )
         self.spaghetti_detector = SpaghettiDetector(
@@ -107,15 +108,10 @@ class MonitorService:
             frame = grab_frame(self.config.camera_source, self.config.printer_ip, self.config.access_code)
             if frame is not None:
                 h, w = frame.shape[:2]
-                x1, y1, x2, y2 = self.config.bed_roi
+                poly = self.bed_detector.get_active_polygon()
+                pts = np.array([[int(p[0] * w), int(p[1] * h)] for p in poly], dtype=np.int32)
                 overlay = frame.copy()
-                cv2.rectangle(
-                    overlay,
-                    (int(x1 * w), int(y1 * h)),
-                    (int(x2 * w), int(y2 * h)),
-                    (56, 189, 248),
-                    2,
-                )
+                cv2.polylines(overlay, [pts], isClosed=True, color=(56, 189, 248), thickness=2)
                 ok, buf = cv2.imencode(".jpg", overlay)
                 if ok:
                     self.latest_snapshot_jpeg = buf.tobytes()
@@ -192,6 +188,17 @@ class MonitorService:
         self.p1s.stop()
         self.events.stop()
 
+    def update_bed_polygon(self, points: list[tuple[float, float]]) -> None:
+        self.bed_detector.set_polygon(points)
+        self.config.bed_polygon = self.bed_detector.get_active_polygon()
+        self.config.save(DEFAULT_CONFIG_PATH)
+
+    def update_bed_threshold(self, threshold: float) -> None:
+        clamped = max(0.002, min(0.50, float(threshold)))
+        self.bed_detector.diff_threshold = clamped
+        self.config.bed_diff_threshold = clamped
+        self.config.save(DEFAULT_CONFIG_PATH)
+
     def get_status_dict(self) -> dict:
         t = self.p1s.telemetry
         return {
@@ -199,6 +206,8 @@ class MonitorService:
             "telemetry": t.__dict__,
             "ready_to_remove": t.is_ready_to_remove(self.config.bed_cool_temp_c),
             "bed_clear": self.last_bed_result.__dict__,
+            "bed_polygon": self.bed_detector.get_active_polygon(),
+            "bed_diff_threshold": self.bed_detector.diff_threshold,
             "spaghetti": self.last_spaghetti_result.__dict__,
         }
 

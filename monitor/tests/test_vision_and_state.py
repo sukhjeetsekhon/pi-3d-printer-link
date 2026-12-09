@@ -42,6 +42,11 @@ def test_bed_clear_detector(tmp_path: Path) -> None:
     assert occ_res.is_clear is False
     assert occ_res.changed_ratio > 0.05
 
+    # Perspective-warped trapezoid polygon test
+    detector.set_polygon([(0.20, 0.35), (0.80, 0.30), (0.90, 0.88), (0.10, 0.85)])
+    assert detector.check(empty).is_clear is True
+    assert detector.check(occupied).is_clear is False
+
 
 def test_spaghetti_rolling_window_and_stages(tmp_path: Path) -> None:
     detector = SpaghettiDetector(

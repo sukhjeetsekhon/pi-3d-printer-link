@@ -33,6 +33,8 @@ class MonitorConfig(BaseModel):
     bed_cool_temp_c: float = 32.0
     bed_check_interval_s: float = 30.0
     bed_roi: tuple[float, float, float, float] = (0.15, 0.32, 0.85, 0.90)
+    # 4 normalized [x, y] corners (TL, TR, BR, BL) for angled P1S camera perspective warp
+    bed_polygon: Optional[list[tuple[float, float]]] = None
     bed_diff_threshold: float = 0.015
     pulse_light_for_bed_check: bool = True
 

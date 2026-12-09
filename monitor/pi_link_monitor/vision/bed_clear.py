@@ -1,4 +1,4 @@
-"""OpenCV reference-diff detector for verifying whether the P1S build plate is clear."""
+"""OpenCV perspective-warped reference-diff detector for P1S build plate."""
 
 from __future__ import annotations
 
@@ -19,16 +19,20 @@ class BedClearResult:
 
 
 class BedClearDetector:
-    """Compares a camera frame's bed ROI against a saved empty-bed reference image."""
+    """Warps a 4-corner build-plate polygon to a 320x320 top-down view and compares to reference."""
+
+    WARP_SIZE = 320
 
     def __init__(
         self,
         reference_path: str | Path,
         roi: tuple[float, float, float, float] = (0.15, 0.32, 0.85, 0.90),
+        polygon: Optional[list[tuple[float, float]]] = None,
         diff_threshold: float = 0.015,
     ) -> None:
         self.reference_path = Path(reference_path)
         self.roi = roi
+        self.polygon = polygon if (polygon and len(polygon) == 4) else None
         self.diff_threshold = diff_threshold
         self._ref_frame: Optional[np.ndarray] = None
         self._load_reference()
@@ -36,6 +40,17 @@ class BedClearDetector:
     @property
     def calibrated(self) -> bool:
         return self._ref_frame is not None
+
+    def get_active_polygon(self) -> list[tuple[float, float]]:
+        if self.polygon and len(self.polygon) == 4:
+            return self.polygon
+        x1, y1, x2, y2 = self.roi
+        return [(x1, y1), (x2, y1), (x2, y2), (x1, y2)]
+
+    def set_polygon(self, points: list[tuple[float, float]]) -> None:
+        if len(points) != 4:
+            raise ValueError("Bed polygon must have exactly 4 [x, y] corners")
+        self.polygon = [(float(x), float(y)) for x, y in points]
 
     def _load_reference(self) -> None:
         if self.reference_path.exists():
@@ -48,15 +63,15 @@ class BedClearDetector:
         cv2.imwrite(str(self.reference_path), frame)
         self._ref_frame = frame.copy()
 
-    def _preprocess_roi(self, frame: np.ndarray) -> np.ndarray:
+    def _warp_bed(self, frame: np.ndarray) -> np.ndarray:
         h, w = frame.shape[:2]
-        x1 = max(0, min(w - 1, int(self.roi[0] * w)))
-        y1 = max(0, min(h - 1, int(self.roi[1] * h)))
-        x2 = max(x1 + 1, min(w, int(self.roi[2] * w)))
-        y2 = max(y1 + 1, min(h, int(self.roi[3] * h)))
-
-        crop = frame[y1:y2, x1:x2]
-        gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+        poly = self.get_active_polygon()
+        src = np.array([[p[0] * w, p[1] * h] for p in poly], dtype=np.float32)
+        s = float(self.WARP_SIZE - 1)
+        dst = np.array([[0.0, 0.0], [s, 0.0], [s, s], [0.0, s]], dtype=np.float32)
+        matrix = cv2.getPerspectiveTransform(src, dst)
+        warped = cv2.warpPerspective(frame, matrix, (self.WARP_SIZE, self.WARP_SIZE))
+        gray = cv2.cvtColor(warped, cv2.COLOR_BGR2GRAY)
         return cv2.GaussianBlur(gray, (5, 5), 0).astype(np.float32)
 
     def check(self, frame: np.ndarray) -> BedClearResult:
@@ -68,10 +83,8 @@ class BedClearDetector:
                 message="Empty bed not calibrated yet",
             )
 
-        ref_proc = self._preprocess_roi(self._ref_frame)
-        cur_proc = self._preprocess_roi(frame)
-        if ref_proc.shape != cur_proc.shape:
-            cur_proc = cv2.resize(cur_proc, (ref_proc.shape[1], ref_proc.shape[0]))
+        ref_proc = self._warp_bed(self._ref_frame)
+        cur_proc = self._warp_bed(frame)
 
         # Shift by median brightness so global room-light changes cancel out without squashing object contrast
         median_delta = float(np.median(ref_proc)) - float(np.median(cur_proc))
