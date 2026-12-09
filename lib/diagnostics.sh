@@ -26,8 +26,12 @@ find_printer_ip() {
         return
     fi
 
-    # Default assumed static IP if printer was manually bound
-    echo "192.168.4.10"
+    # Bambu P1S typically gets 192.168.4.2 on ESP32 SoftAP DHCP or 192.168.4.10 on NM shared
+    if ip link show ppp0 &>/dev/null; then
+        echo "192.168.4.2"
+    else
+        echo "192.168.4.10"
+    fi
 }
 
 check_port() {
@@ -89,7 +93,7 @@ show_status_dashboard() {
 
     # 1. Uplink Status
     echo -e "${COLOR_WHITE}${COLOR_BOLD}[1] Campus Uplink Connection:${COLOR_RESET}"
-    local uplink_status=$(nmcli -t -f NAME,DEVICE,STATE c show --active | grep -E "pi-link-uplink|wlan0|eth0" | head -n 1)
+    local uplink_status=$(nmcli -t -f NAME,DEVICE,STATE c show --active | grep -E "pi-link-uplink|UCSD-PROTECTED|wlan0|eth0" | head -n 1)
     if [[ -n "$uplink_status" ]]; then
         local c_name=$(echo "$uplink_status" | cut -d: -f1)
         local c_dev=$(echo "$uplink_status" | cut -d: -f2)
@@ -101,7 +105,7 @@ show_status_dashboard() {
     fi
     echo ""
 
-    # 2. Hotspot Status
+    # 2. Hotspot / ESP32-C5 PPP Bridge Status
     echo -e "${COLOR_WHITE}${COLOR_BOLD}[2] 2.4GHz Printer Hotspot:${COLOR_RESET}"
     local ap_status=$(nmcli -t -f NAME,DEVICE,STATE c show --active | grep "pi-link-hotspot")
     if [[ -n "$ap_status" ]]; then
@@ -110,8 +114,14 @@ show_status_dashboard() {
         echo -e "  Gateway:   ${COLOR_WHITE}192.168.4.1${COLOR_RESET} (SSID: Bambu-Pi-Link)"
         local printer_ip=$(find_printer_ip)
         echo -e "  Bambu P1S: ${COLOR_CYAN}${printer_ip}${COLOR_RESET}"
+    elif ip link show ppp0 &>/dev/null; then
+        local ppp_ip=$(ip -4 addr show dev ppp0 2>/dev/null | grep -oP '(?<=inet\s)\d+(\.\d+){3}' | head -n 1)
+        echo -e "  Status:    ${COLOR_GREEN}Active via ESP32-C5 USB-PPP Bridge${COLOR_RESET} (ppp0: ${ppp_ip:-10.64.64.1})"
+        echo -e "  Gateway:   ${COLOR_WHITE}192.168.4.1${COLOR_RESET} (SSID: Bambu-Pi-Link on ESP32-C5)"
+        local printer_ip=$(find_printer_ip)
+        echo -e "  Bambu P1S: ${COLOR_CYAN}${printer_ip}${COLOR_RESET}"
     else
-        echo -e "  Status:    ${COLOR_YELLOW}Hotspot Inactive${COLOR_RESET}"
+        echo -e "  Status:    ${COLOR_YELLOW}Hotspot / ESP32-C5 PPP Bridge Inactive${COLOR_RESET}"
     fi
     echo ""
 

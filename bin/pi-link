@@ -15,6 +15,7 @@ source "$SCRIPT_DIR/lib/routing.sh"
 source "$SCRIPT_DIR/lib/tailscale.sh"
 source "$SCRIPT_DIR/lib/diagnostics.sh"
 source "$SCRIPT_DIR/lib/esp_flasher.sh"
+source "$SCRIPT_DIR/lib/ppp_bridge.sh"
 
 run_setup_wizard() {
     require_root "setup"
@@ -25,46 +26,70 @@ run_setup_wizard() {
     local default_ifaces=($(detect_default_interfaces))
     local def_uplink="${default_ifaces[0]}"
     local def_ap="${default_ifaces[1]}"
+    local esp_port=$(detect_esp_serial_port)
+
+    # If only 1 Wi-Fi interface exists and an ESP32 USB-serial port is plugged in, suggest ppp0
+    if [[ ${#default_ifaces[@]} -ge 2 && "$def_ap" == "wlan1" && ! -d "/sys/class/net/wlan1" && -n "$esp_port" ]]; then
+        def_ap="ppp0"
+    fi
 
     echo -e "Available interfaces: ${COLOR_WHITE}$(list_interfaces | tr '\n' ' ')${COLOR_RESET}"
+    if [[ -n "$esp_port" ]]; then
+        echo -e "Detected ESP32 USB-Serial: ${COLOR_GREEN}$esp_port${COLOR_RESET} (use ${COLOR_WHITE}ppp0${COLOR_RESET} for ESP32-C5 bridge)"
+    fi
     echo ""
     read -p "Select Campus Uplink interface [default: $def_uplink]: " uplink_iface
     uplink_iface="${uplink_iface:-$def_uplink}"
 
-    read -p "Select Printer Hotspot interface [default: $def_ap]: " ap_iface
+    read -p "Select Printer Hotspot interface (or 'ppp0' for ESP32-C5 USB bridge) [default: $def_ap]: " ap_iface
     ap_iface="${ap_iface:-$def_ap}"
 
     echo ""
     echo -e "${COLOR_CYAN}${COLOR_BOLD}=== Step 2: Campus Wi-Fi (UCSD-PROTECTED) Credentials ===${COLOR_RESET}"
+    echo -e "${COLOR_YELLOW}(Leave username blank to keep your existing campus Wi-Fi connection)${COLOR_RESET}"
     read -p "Campus Wi-Fi SSID [default: UCSD-PROTECTED]: " campus_ssid
     campus_ssid="${campus_ssid:-UCSD-PROTECTED}"
 
-    read -p "UCSD Active Directory Username (e.g. jdoe or jdoe@ucsd.edu): " ucsd_user
-    read -s -p "UCSD Password: " ucsd_pass
+    read -p "UCSD Active Directory Username (or Enter to skip): " ucsd_user
+    local ucsd_pass=""
+    if [[ -n "$ucsd_user" ]]; then
+        read -s -p "UCSD Password: " ucsd_pass
+        echo ""
+    fi
     echo ""
-    echo ""
 
-    echo -e "${COLOR_CYAN}${COLOR_BOLD}=== Step 3: Bambu P1S 2.4GHz Hotspot Configuration ===${COLOR_RESET}"
-    read -p "Hotspot SSID [default: Bambu-Pi-Link]: " ap_ssid
-    ap_ssid="${ap_ssid:-Bambu-Pi-Link}"
+    if [[ "$ap_iface" == "ppp0" || "$ap_iface" == "esp32" ]]; then
+        echo -e "${COLOR_CYAN}${COLOR_BOLD}=== Step 3: ESP32-C5 USB-Serial PPP Bridge Configuration ===${COLOR_RESET}"
+        local serial_dev="${esp_port:-/dev/ttyACM0}"
+        read -p "ESP32-C5 serial port [default: $serial_dev]: " chosen_port
+        chosen_port="${chosen_port:-$serial_dev}"
+    else
+        echo -e "${COLOR_CYAN}${COLOR_BOLD}=== Step 3: Bambu P1S 2.4GHz Hotspot Configuration ===${COLOR_RESET}"
+        read -p "Hotspot SSID [default: Bambu-Pi-Link]: " ap_ssid
+        ap_ssid="${ap_ssid:-Bambu-Pi-Link}"
 
-    read -p "Hotspot WPA2 Password [default: bambulab123]: " ap_pass
-    ap_pass="${ap_pass:-bambulab123}"
+        read -p "Hotspot WPA2 Password [default: bambulab123]: " ap_pass
+        ap_pass="${ap_pass:-bambulab123}"
 
-    read -p "Wi-Fi 2.4GHz Channel (1, 6, 11) [default: 6]: " ap_channel
-    ap_channel="${ap_channel:-6}"
+        read -p "Wi-Fi 2.4GHz Channel (1, 6, 11) [default: 6]: " ap_channel
+        ap_channel="${ap_channel:-6}"
+    fi
 
     echo ""
     echo -e "${COLOR_CYAN}${COLOR_BOLD}=== Applying Configuration ===${COLOR_RESET}"
 
-    # 1. Setup AP Hotspot
-    configure_printer_hotspot "$ap_iface" "$ap_ssid" "$ap_pass" "$ap_channel"
+    # 1. Setup Printer AP / ESP32-C5 Bridge
+    if [[ "$ap_iface" == "ppp0" || "$ap_iface" == "esp32" ]]; then
+        configure_esp_ppp_bridge "$chosen_port"
+    else
+        configure_printer_hotspot "$ap_iface" "$ap_ssid" "$ap_pass" "$ap_channel"
+    fi
 
     # 2. Setup Campus Wi-Fi Client
     if [[ -n "$ucsd_user" && -n "$ucsd_pass" ]]; then
         configure_enterprise_client "$uplink_iface" "$campus_ssid" "$ucsd_user" "$ucsd_pass"
     else
-        log_warn "Skipped campus Wi-Fi configuration (no username/password provided)."
+        log_info "Keeping existing campus Wi-Fi connection."
     fi
 
     # 3. Kernel IP forwarding & NAT
@@ -86,11 +111,11 @@ show_help() {
     echo -e "${COLOR_WHITE}${COLOR_BOLD}Usage:${COLOR_RESET} pi-link <command> [options]"
     echo ""
     echo -e "${COLOR_WHITE}${COLOR_BOLD}Commands:${COLOR_RESET}"
-    echo -e "  ${COLOR_CYAN}setup${COLOR_RESET}          Run guided setup wizard (Hotspot, UCSD-PROTECTED, Tailscale)"
+    echo -e "  ${COLOR_CYAN}setup${COLOR_RESET}          Run guided setup wizard (Hotspot/ESP32-C5, UCSD-PROTECTED, Tailscale)"
     echo -e "  ${COLOR_CYAN}status${COLOR_RESET}         Display live status dashboard, leases, and port connectivity"
     echo -e "  ${COLOR_CYAN}test-printer${COLOR_RESET}   Test network and port connection (8883, 990, 6000) to Bambu P1S"
-    echo -e "  ${COLOR_CYAN}flash-esp${COLOR_RESET}      Probe and flash ESP32-C5 (XIAO) over USB with ESP-Hosted"
-    echo -e "  ${COLOR_CYAN}uninstall${COLOR_RESET}      Remove pi-link NetworkManager profiles and firewall rules"
+    echo -e "  ${COLOR_CYAN}flash-esp${COLOR_RESET}      Probe and flash ESP32-C5 (XIAO) over USB with SoftAP+PPP firmware"
+    echo -e "  ${COLOR_CYAN}uninstall${COLOR_RESET}      Remove pi-link NetworkManager profiles, PPP bridge, and firewall rules"
     echo -e "  ${COLOR_CYAN}help${COLOR_RESET}           Show this help message"
     echo ""
 }
@@ -107,11 +132,13 @@ case "${1:-}" in
         test_printer_connectivity "${2:-}"
         ;;
     flash-esp)
+        require_root "flash-esp"
         run_esp_flash_wizard
         ;;
     uninstall)
         require_root "uninstall"
         teardown_network_profiles
+        teardown_ppp_bridge
         teardown_routing
         log_success "pi-link configuration removed."
         ;;

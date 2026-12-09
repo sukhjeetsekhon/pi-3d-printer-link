@@ -16,21 +16,29 @@ configure_nat() {
     local uplink_iface="$1"
     local hotspot_subnet="${2:-192.168.4.0/24}"
 
-    log_info "Configuring NAT MASQUERADE from $hotspot_subnet out of $uplink_iface..."
+    log_info "Configuring NAT & Forwarding for $hotspot_subnet via $uplink_iface..."
 
-    # Use iptables with persistence if available
     if command -v iptables &>/dev/null; then
-        # Avoid duplicate rules
+        # Masquerade printer subnet out to campus uplink
         iptables -t nat -C POSTROUTING -s "$hotspot_subnet" -o "$uplink_iface" -j MASQUERADE 2>/dev/null || \
             iptables -t nat -A POSTROUTING -s "$hotspot_subnet" -o "$uplink_iface" -j MASQUERADE
 
-        iptables -C FORWARD -i "$uplink_iface" -o "wlan+" -m state --state RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || \
-            iptables -A FORWARD -i "$uplink_iface" -o "wlan+" -m state --state RELATED,ESTABLISHED -j ACCEPT
+        # Forward between uplink / tailscale0 and wlan+ / ppp+
+        for printer_if in "wlan+" "ppp+"; do
+            iptables -C FORWARD -i "$uplink_iface" -o "$printer_if" -m state --state RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || \
+                iptables -A FORWARD -i "$uplink_iface" -o "$printer_if" -m state --state RELATED,ESTABLISHED -j ACCEPT
 
-        iptables -C FORWARD -i "wlan+" -o "$uplink_iface" -j ACCEPT 2>/dev/null || \
-            iptables -A FORWARD -i "wlan+" -o "$uplink_iface" -j ACCEPT
+            iptables -C FORWARD -i "$printer_if" -o "$uplink_iface" -j ACCEPT 2>/dev/null || \
+                iptables -A FORWARD -i "$printer_if" -o "$uplink_iface" -j ACCEPT
 
-        log_success "NAT rules configured via iptables."
+            iptables -C FORWARD -i "tailscale0" -o "$printer_if" -j ACCEPT 2>/dev/null || \
+                iptables -A FORWARD -i "tailscale0" -o "$printer_if" -j ACCEPT
+
+            iptables -C FORWARD -i "$printer_if" -o "tailscale0" -j ACCEPT 2>/dev/null || \
+                iptables -A FORWARD -i "$printer_if" -o "tailscale0" -j ACCEPT
+        done
+
+        log_success "Forwarding and NAT rules configured via iptables."
     else
         log_warn "iptables not found; NetworkManager 'shared' mode will handle basic NAT automatically."
     fi

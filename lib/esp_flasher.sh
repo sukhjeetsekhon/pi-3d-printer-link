@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# lib/esp_flasher.sh - ESP32-C5 ESP-Hosted Flashing & Setup Utility
+# lib/esp_flasher.sh - ESP32-C5 Flashing & Setup Utility
 # ==============================================================================
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ESP_SOURCE_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
+ESP_SCRIPT_DIR="$(cd "$(dirname "$ESP_SOURCE_PATH")/.." && pwd)"
 
 ensure_python_esptool() {
     if ! command -v python3 &>/dev/null; then
@@ -32,6 +33,12 @@ detect_esp_serial_port() {
 run_esp_flash_wizard() {
     ensure_python_esptool
 
+    # Stop PPP service temporarily if running so it doesn't hold the serial port
+    if systemctl is-active --quiet pi-link-ppp.service 2>/dev/null; then
+        log_info "Pausing pi-link-ppp.service to free the serial port..."
+        systemctl stop pi-link-ppp.service
+    fi
+
     local port=$(detect_esp_serial_port)
     echo -e "${COLOR_CYAN}${COLOR_BOLD}=== XIAO Seeed Studio ESP32-C5 Flasher ===${COLOR_RESET}"
     if [[ -z "$port" ]]; then
@@ -45,36 +52,26 @@ run_esp_flash_wizard() {
         fi
     fi
 
-    log_info "Probing chip on $port..."
-    python3 "$SCRIPT_DIR/firmware/esp32c5/flash_esp32c5.py" --port "$port" --probe
-
     echo ""
     echo -e "${COLOR_WHITE}${COLOR_BOLD}Flashing Options:${COLOR_RESET}"
-    echo "1) Flash Pre-compiled ESP-Hosted-NG firmware binary (Dual-band Wi-Fi USB Dongle)"
-    echo "2) Custom firmware binary"
+    echo "1) Flash bundled 2.4GHz SoftAP + USB-Serial PPP Bridge (Recommended)"
+    echo "2) Flash custom firmware binary"
     echo "3) Probe / Read chip info only"
-    read -p "Select option [1-3]: " opt
+    read -p "Select option [1-3, default 1]: " opt
+    opt="${opt:-1}"
 
     case "$opt" in
         1)
-            local bin_url="https://github.com/espressif/esp-hosted/releases/latest"
-            log_info "ESP-Hosted binary flasher selected."
-            log_info "For detailed firmware builds and instructions, see firmware/esp32c5/README.md."
-            read -p "Enter path to ESP-Hosted firmware .bin file: " custom_bin
-            if [[ -f "$custom_bin" ]]; then
-                python3 "$SCRIPT_DIR/firmware/esp32c5/flash_esp32c5.py" --port "$port" --flash "$custom_bin"
-            else
-                log_error "File not found: $custom_bin"
-            fi
+            python3 "$ESP_SCRIPT_DIR/firmware/esp32c5/flash_esp32c5.py" --port "$port" --flash-ppp-ap
             ;;
         2)
             read -p "Enter full path to binary: " custom_bin
             read -p "Enter flash offset [default: 0x0]: " offset
             offset="${offset:-0x0}"
-            python3 "$SCRIPT_DIR/firmware/esp32c5/flash_esp32c5.py" --port "$port" --flash "$custom_bin" --offset "$offset"
+            python3 "$ESP_SCRIPT_DIR/firmware/esp32c5/flash_esp32c5.py" --port "$port" --flash "$custom_bin" --offset "$offset"
             ;;
         3)
-            log_success "Probe completed."
+            python3 "$ESP_SCRIPT_DIR/firmware/esp32c5/flash_esp32c5.py" --port "$port" --probe
             ;;
         *)
             log_warn "Invalid selection."
