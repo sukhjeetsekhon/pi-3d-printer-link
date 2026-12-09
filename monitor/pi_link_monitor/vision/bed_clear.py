@@ -24,7 +24,7 @@ class BedClearDetector:
     def __init__(
         self,
         reference_path: str | Path,
-        roi: tuple[float, float, float, float] = (0.15, 0.30, 0.85, 0.90),
+        roi: tuple[float, float, float, float] = (0.20, 0.40, 0.82, 0.88),
         diff_threshold: float = 0.08,
     ) -> None:
         self.reference_path = Path(reference_path)
@@ -57,10 +57,10 @@ class BedClearDetector:
 
         crop = frame[y1:y2, x1:x2]
         gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
-        blurred = cv2.GaussianBlur(gray, (9, 9), 0)
-        # Normalize local contrast so minor lighting changes don't trigger false positives
-        clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
-        return clahe.apply(blurred)
+        blurred = cv2.GaussianBlur(gray, (7, 7), 0)
+        # High-pass filter removes global/ambient lighting shifts (e.g. room lights, door reflections)
+        bg = cv2.GaussianBlur(blurred, (51, 51), 0)
+        return cv2.addWeighted(blurred, 1.0, bg, -1.0, 128)
 
     def check(self, frame: np.ndarray) -> BedClearResult:
         if self._ref_frame is None:
@@ -77,7 +77,10 @@ class BedClearDetector:
             cur_proc = cv2.resize(cur_proc, (ref_proc.shape[1], ref_proc.shape[0]))
 
         diff = cv2.absdiff(ref_proc, cur_proc)
-        _, mask = cv2.threshold(diff, 35, 255, cv2.THRESH_BINARY)
+        _, mask = cv2.threshold(diff, 22, 255, cv2.THRESH_BINARY)
+        # Remove scattered single-pixel JPEG/PEI texture noise
+        kernel = np.ones((5, 5), np.uint8)
+        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
         changed_ratio = float(np.count_nonzero(mask)) / float(mask.size)
         is_clear = changed_ratio <= self.diff_threshold
 

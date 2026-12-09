@@ -101,7 +101,7 @@ class MonitorService:
         if ensure_light and self.config.pulse_light_for_bed_check and not self.p1s.telemetry.chamber_light_on:
             self.p1s.set_chamber_light(True)
             toggled_light = True
-            time.sleep(1.2)
+            time.sleep(2.0)
 
         try:
             frame = grab_frame(self.config.camera_source, self.config.printer_ip, self.config.access_code)

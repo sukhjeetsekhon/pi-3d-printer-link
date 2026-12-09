@@ -32,7 +32,7 @@ class MonitorConfig(BaseModel):
     # Ready-to-remove & bed-clear detection
     bed_cool_temp_c: float = 32.0
     bed_check_interval_s: float = 30.0
-    bed_roi: tuple[float, float, float, float] = (0.15, 0.30, 0.85, 0.90)
+    bed_roi: tuple[float, float, float, float] = (0.20, 0.40, 0.82, 0.88)
     bed_diff_threshold: float = 0.08
     pulse_light_for_bed_check: bool = True
 

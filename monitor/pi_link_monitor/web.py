@@ -73,8 +73,9 @@ DASHBOARD_HTML = """<!doctype html>
         `${d.telemetry.nozzle_temper.toFixed(1)}°C / ${d.telemetry.bed_temper.toFixed(1)}°C / ${d.telemetry.chamber_temper.toFixed(1)}°C`;
 
       const bedEl = document.getElementById('bed_clear');
-      if (d.bed_clear.is_clear === true) { bedEl.textContent = 'CLEAR'; bedEl.className = 'badge ok'; }
-      else if (d.bed_clear.is_clear === false) { bedEl.textContent = 'OCCUPIED'; bedEl.className = 'badge warn'; }
+      const pct = ((d.bed_clear.changed_ratio || 0) * 100).toFixed(1);
+      if (d.bed_clear.is_clear === true) { bedEl.textContent = `CLEAR (${pct}%)`; bedEl.className = 'badge ok'; }
+      else if (d.bed_clear.is_clear === false) { bedEl.textContent = `OCCUPIED (${pct}%)`; bedEl.className = 'badge warn'; }
       else { bedEl.textContent = 'UNCALIBRATED'; bedEl.className = 'badge'; }
 
       const readyEl = document.getElementById('ready');
