@@ -43,12 +43,15 @@ holdoff 2
 lcp-echo-interval 10
 lcp-echo-failure 3
 noipdefault
+mtu 1280
+mru 1280
 EOF
 
     cat > "$PPP_IP_UP_SCRIPT" << 'EOF'
 #!/bin/sh
 # Route Bambu P1S subnet (192.168.4.0/24) over the ESP32-C5 PPP interface
 if [ -n "$PPP_IFACE" ] && [ "$PPP_REMOTE" = "10.64.64.2" ]; then
+    ip link set dev "$PPP_IFACE" mtu 1280
     ip route replace 192.168.4.0/24 dev "$PPP_IFACE"
 fi
 EOF

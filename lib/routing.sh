@@ -38,7 +38,11 @@ configure_nat() {
                 iptables -A FORWARD -i "$printer_if" -o "tailscale0" -j ACCEPT
         done
 
-        log_success "Forwarding and NAT rules configured via iptables."
+        # Clamp TCP MSS to PMTU so large FTPS/camera packets fit cleanly through Tailscale (MTU 1280) + PPP
+        iptables -t mangle -C FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null || \
+            iptables -t mangle -A FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu
+
+        log_success "Forwarding, MSS clamping, and NAT rules configured via iptables."
     else
         log_warn "iptables not found; NetworkManager 'shared' mode will handle basic NAT automatically."
     fi
