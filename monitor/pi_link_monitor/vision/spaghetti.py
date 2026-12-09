@@ -102,23 +102,54 @@ class SpaghettiDetector:
         rgb = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
         return np.expand_dims(rgb, axis=0)
 
+    @staticmethod
+    def extract_probability(outputs: list) -> float:
+        """Extracts max failure probability from classifier or YOLO object-detection ONNX outputs."""
+        arr = np.asarray(outputs[0], dtype=np.float32)
+
+        # Case 1: 3D YOLO tensor [1, A, B]
+        if arr.ndim == 3 and arr.shape[0] == 1:
+            mat = arr[0]
+            a, b = mat.shape
+            if a == 0 or b == 0:
+                return 0.0
+            # YOLOv8 transposed [4+C, N] where N > 4+C
+            if a in (5, 6, 7, 8) and b > a:
+                cls_scores = mat[4:, :]
+                val = float(np.max(cls_scores))
+                return val if 0.0 <= val <= 1.0 else float(1.0 / (1.0 + np.exp(-val)))
+            # YOLOv5 [N, 5+C] or post-NMS [N, 6]
+            if b >= 5:
+                obj = mat[:, 4]
+                if b == 6 and np.all(np.isin(mat[:, 5], [0, 1, 2, 3, 4])):
+                    return float(np.clip(np.max(obj), 0.0, 1.0))
+                if b > 5:
+                    cls_max = np.max(mat[:, 5:], axis=1)
+                    return float(np.clip(np.max(obj * cls_max), 0.0, 1.0))
+                return float(np.clip(np.max(obj), 0.0, 1.0))
+
+        # Case 2: 2D post-NMS [N, 6] ([x1, y1, x2, y2, conf, cls])
+        if arr.ndim == 2 and arr.shape[0] > 1 and arr.shape[1] == 6:
+            return float(np.clip(np.max(arr[:, 4]), 0.0, 1.0))
+
+        # Case 3: 1D / [1, 1] / [1, 2+] classifier logits or probabilities
+        raw = arr.flatten()
+        if raw.size == 1:
+            val = float(raw[0])
+            return val if 0.0 <= val <= 1.0 else float(1.0 / (1.0 + np.exp(-val)))
+        if raw.size >= 2:
+            if np.all((raw >= 0.0) & (raw <= 1.0)) and abs(float(np.sum(raw)) - 1.0) < 1e-3:
+                return float(raw[1])
+            exps = np.exp(raw - np.max(raw))
+            probs = exps / np.sum(exps)
+            return float(probs[1])
+        return 0.0
+
     def check(self, frame: np.ndarray) -> SpaghettiResult:
         if self._session is None or self._input_name is None:
             return SpaghettiResult(score=0.0, rolling_avg=0.0, stage="ok", model_loaded=False)
 
         tensor = self._prepare_input(frame)
         outputs = self._session.run(None, {self._input_name: tensor})
-        raw = np.asarray(outputs[0]).flatten()
-
-        if raw.size == 1:
-            val = float(raw[0])
-            prob = val if 0.0 <= val <= 1.0 else float(1.0 / (1.0 + np.exp(-val)))
-        elif raw.size >= 2:
-            # Assume binary [ok, spaghetti] or [spaghetti, ...] logits/probs
-            exps = np.exp(raw - np.max(raw))
-            probs = exps / np.sum(exps)
-            prob = float(probs[1])
-        else:
-            prob = 0.0
-
+        prob = self.extract_probability(outputs)
         return self.evaluate_score(prob)

@@ -77,3 +77,20 @@ def test_ready_to_remove() -> None:
 
     t.bed_temper = 31.5
     assert t.is_ready_to_remove(32.0) is True
+
+
+def test_yolo_and_classifier_output_parsing() -> None:
+    # YOLOv5 [1, N, 6]
+    yolo_v5 = np.zeros((1, 10, 6), dtype=np.float32)
+    yolo_v5[0, 3, 4] = 0.90
+    yolo_v5[0, 3, 5] = 0.80
+    assert abs(SpaghettiDetector.extract_probability([yolo_v5]) - 0.72) < 1e-5
+
+    # YOLOv8 [1, 5, N]
+    yolo_v8 = np.zeros((1, 5, 20), dtype=np.float32)
+    yolo_v8[0, 4, 7] = 0.85
+    assert abs(SpaghettiDetector.extract_probability([yolo_v8]) - 0.85) < 1e-5
+
+    # Binary classifier [1, 2]
+    cls_out = np.array([[0.2, 0.8]], dtype=np.float32)
+    assert abs(SpaghettiDetector.extract_probability([cls_out]) - 0.8) < 1e-5
