@@ -148,7 +148,7 @@ class MonitorService:
                 self._publish_queue_status()
                 return True, f"Started '{job['filename']}' for {job['submitted_by']}"
             except Exception as exc:
-                logger.error("Failed to start queued job %s: %s", job["id"], exc)
+                logger.exception("Failed to start queued job %s", job["id"])
                 self.queue.mark_status(job["id"], "failed", error=str(exc))
                 self._publish_queue_status()
                 return False, f"Failed to start queued job: {exc}"
