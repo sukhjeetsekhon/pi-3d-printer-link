@@ -119,8 +119,73 @@ The setup wizard will:
 | `sudo pi-link setup` | Interactive wizard to configure network, hotspot, and Tailscale |
 | `sudo pi-link status` | Live status dashboard (Uplink, Hotspot, Tailscale, P1S ports) |
 | `sudo pi-link test-printer` | Probe P1S ports (8883 MQTT, 990 FTPS, 6000 Camera) |
-| `sudo pi-link flash-esp` | Flash / probe Seeed Studio XIAO ESP32-C5 over USB |
+| `sudo pi-link flash-esp` | Flash / probe Seeed Studio XIAO ESP32-C5 over USB with SoftAP+PPP firmware |
+| `sudo pi-link set-ap` | Change ESP32-C5 printer Wi-Fi SSID/password/channel (with optional reflash) |
 | `sudo pi-link uninstall` | Teardown and delete `pi-link` network profiles and firewall rules |
+
+---
+
+## Troubleshooting Guide
+
+### 1. `Reply from <Pi-Tailscale-IP>: Destination port unreachable` when pinging the printer from Windows
+* **Cause:** NetworkManager's `ipv4.method shared` hotspot creates an `nftables` table (`ip nm-shared-wlan1`) that rejects new inbound connections entering `wlan1` from `tailscale0`. NetworkManager also recreates this table on reboot or Wi-Fi restart.
+* **Fix (immediate + persistent across reboots):**
+  ```bash
+  sudo nft insert rule ip nm-shared-wlan1 filter_forward iifname "tailscale0" oifname "wlan1" accept
+
+  sudo tee /etc/NetworkManager/dispatcher.d/99-pi-link-tailscale << 'EOF' > /dev/null
+  #!/bin/sh
+  IFACE="$1"
+  ACTION="$2"
+  if [ "$ACTION" = "up" ] && nft list table ip "nm-shared-$IFACE" >/dev/null 2>&1; then
+      if ! nft list chain ip "nm-shared-$IFACE" filter_forward 2>/dev/null | grep -q 'iifname "tailscale0"'; then
+          nft insert rule ip "nm-shared-$IFACE" filter_forward iifname "tailscale0" oifname "$IFACE" accept
+      fi
+  fi
+  EOF
+  sudo chmod +x /etc/NetworkManager/dispatcher.d/99-pi-link-tailscale
+  ```
+  *(Re-running `sudo pi-link setup` from the latest repo also installs this automatically.)*
+
+### 2. Bambu Studio connects (chamber light / camera work), uploads the `.3mf` to the SD card, then says `"failed to start printing job"`
+* **Cause:** Bambu Studio's *Print plate* dialog can hold a stale LAN/MQTT binding if the printer's IP changed or a firewall rule was updated mid-session.
+* **Fix:**
+  1. **Close and reopen Bambu Studio** (or remove the printer in the **Device** tab and re-add it manually using the current IP shown by `sudo pi-link status` and your 8-digit Access Code).
+  2. Verify the P1S **microSD card** is inserted, formatted, and has free space (**Settings → SD Card** on the printer).
+  3. As a quick sanity check, go to **Device → MicroSD Card** in Bambu Studio and start the uploaded `.3mf` directly from there.
+
+### 3. Bambu Studio gets stuck on `"Preparing to send print"`, camera won't load, or AMS info won't sync
+* **Cause:** Usually an **MTU mismatch** between `tailscale0` (`1280`) and `ppp0` (`1500`) causing large FTPS/camera/AMS packets to be dropped.
+* **Diagnosis:** From Windows PowerShell, test `ping -f -l 1200 <PRINTER_IP>` vs `ping -f -l 1450 <PRINTER_IP>`. If `1200` succeeds and `1450` fails with `Packet needs to be fragmented but DF set`:
+* **Fix:** Ensure `ppp0` MTU is `1280` and TCP MSS clamping is enabled (included in `lib/ppp_bridge.sh` and `lib/routing.sh`):
+  ```bash
+  sudo ip link set dev ppp0 mtu 1280
+  sudo iptables -t mangle -A FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu
+  ```
+
+### 4. Windows `tailscale status` shows `unexpected state: NoState` and SSH times out
+* **Cause:** The Windows `Tailscale` background service is running, but the GUI client (`tailscale-ipn.exe`) hasn't been started in your user session.
+* **Fix:** Launch the Tailscale desktop app from the Start menu or Command Prompt, then check the system tray icon is **Connected**:
+  ```cmd
+  start "" "C:\Program Files\Tailscale\tailscale-ipn.exe"
+  tailscale status
+  tailscale ping <PI_TAILSCALE_IP>
+  ```
+
+### 5. `sudo ./install.sh: command not found`
+* **Cause:** Execute permissions (`+x`) were not set on `install.sh`.
+* **Fix:**
+  ```bash
+  chmod +x install.sh && sudo ./install.sh
+  ```
+
+### 6. `git clone` rejects your GitHub password
+* **Cause:** GitHub no longer accepts account passwords for HTTPS Git operations.
+* **Fix:** Use a GitHub **Personal Access Token (PAT)** instead of your password, or install GitHub CLI (`sudo apt install -y gh && gh auth login`).
+
+### 7. Choosing between a USB Wi-Fi Adapter (`wlan1`) vs. XIAO ESP32-C5 (`ppp0`)
+* **USB Wi-Fi Adapter (Recommended):** Any Linux-compatible 2.4 GHz or dual-band USB Wi-Fi dongle (especially MediaTek `MT7612U`/`MT7610U`/`MT7601U` chipsets) appears natively as `wlan1` with full USB speed and zero flashing.
+* **XIAO ESP32-C5:** Because the ESP32-C5 has a fixed-function USB-Serial/JTAG controller (no USB-OTG), it cannot expose a native USB network interface via `esp-hosted`. Instead, `pi-link` includes a custom SoftAP + USB-Serial PPP bridge (`ppp0`), which works for basic connectivity but has lower throughput than a native USB Wi-Fi adapter.
 
 ---
 
@@ -129,7 +194,7 @@ The setup wizard will:
 `pi-link` is designed to be hardware-agnostic across Pi SBCs:
 - **Raspberry Pi 5 / 4 / 3B+ / Zero 2W**
 - **Uplink Options**: Built-in Wi-Fi, Ethernet port, or USB Wi-Fi.
-- **Printer AP Options**: Seeed Studio XIAO ESP32-C5 (via ESP-Hosted), any standard Linux-compatible USB Wi-Fi dongle (Realtek, MediaTek, Atheros), or onboard Wi-Fi when using wired Ethernet for uplink.
+- **Printer AP Options**: Any Linux-compatible USB Wi-Fi dongle (MediaTek, Realtek, Atheros) as `wlan1`, onboard `wlan0` when using wired Ethernet for uplink, or a Seeed Studio XIAO ESP32-C5 via the bundled SoftAP + USB-Serial PPP bridge (`ppp0`).
 
 ---
 
