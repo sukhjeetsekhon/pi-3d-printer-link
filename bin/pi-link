@@ -16,6 +16,7 @@ source "$SCRIPT_DIR/lib/tailscale.sh"
 source "$SCRIPT_DIR/lib/diagnostics.sh"
 source "$SCRIPT_DIR/lib/esp_flasher.sh"
 source "$SCRIPT_DIR/lib/ppp_bridge.sh"
+source "$SCRIPT_DIR/lib/monitor.sh"
 
 run_setup_wizard() {
     require_root "setup"
@@ -118,6 +119,7 @@ show_help() {
     echo -e "  ${COLOR_CYAN}test-printer${COLOR_RESET}   Test network and port connection (8883, 990, 6000) to Bambu P1S"
     echo -e "  ${COLOR_CYAN}flash-esp${COLOR_RESET}      Probe and flash ESP32-C5 (XIAO) over USB with SoftAP+PPP firmware"
     echo -e "  ${COLOR_CYAN}set-ap${COLOR_RESET}         Change ESP32-C5 printer Wi-Fi SSID/password (and optionally reflash)"
+    echo -e "  ${COLOR_CYAN}monitor${COLOR_RESET}        Manage bed-clear, spaghetti detection & automation hub (<install|calibrate|status>)"
     echo -e "  ${COLOR_CYAN}uninstall${COLOR_RESET}      Remove pi-link NetworkManager profiles, PPP bridge, and firewall rules"
     echo -e "  ${COLOR_CYAN}help${COLOR_RESET}           Show this help message"
     echo ""
@@ -141,6 +143,10 @@ case "${1:-}" in
     set-ap)
         require_root "set-ap"
         run_set_ap_wizard
+        ;;
+    monitor)
+        shift
+        run_monitor_command "$@"
         ;;
     uninstall)
         require_root "uninstall"

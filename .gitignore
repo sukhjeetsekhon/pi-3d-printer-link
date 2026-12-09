@@ -20,3 +20,4 @@ Thumbs.db
 
 # Arduino / ESP-IDF build artifacts
 firmware/esp32c5/*/build/
+.pytest_cache/

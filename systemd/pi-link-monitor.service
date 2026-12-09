@@ -1,0 +1,15 @@
+[Unit]
+Description=pi-link Bambu P1S Bed-Clear, Spaghetti Detection & Automation Hub
+After=network-online.target mosquitto.service pi-link-route.service
+Wants=network-online.target mosquitto.service
+
+[Service]
+Type=simple
+WorkingDirectory=__REPO_DIR__/monitor
+Environment=PYTHONPATH=__REPO_DIR__/monitor
+ExecStart=/opt/pi-link-monitor/bin/python -m pi_link_monitor.app
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
