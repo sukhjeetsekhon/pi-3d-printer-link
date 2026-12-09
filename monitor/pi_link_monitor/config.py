@@ -6,7 +6,7 @@ import json
 import os
 from pathlib import Path
 from typing import Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 
 DEFAULT_CONFIG_PATH = Path(os.environ.get("PI_LINK_MONITOR_CONFIG", "/etc/pi-link/monitor.json"))
@@ -29,14 +29,8 @@ class MonitorConfig(BaseModel):
     web_host: str = "0.0.0.0"
     web_port: int = 8080
 
-    # Ready-to-remove & bed-clear detection
+    # Ready-to-remove cooldown threshold
     bed_cool_temp_c: float = 32.0
-    bed_check_interval_s: float = 30.0
-    bed_roi: tuple[float, float, float, float] = (0.15, 0.32, 0.85, 0.90)
-    # 4 normalized [x, y] corners (TL, TR, BR, BL) for angled P1S camera perspective warp
-    bed_polygon: Optional[list[tuple[float, float]]] = None
-    bed_diff_threshold: float = 0.015
-    pulse_light_for_bed_check: bool = True
 
     # Spaghetti / failure detection (local ONNX)
     onnx_model_path: str = str(DEFAULT_DATA_DIR / "models" / "spaghetti.onnx")
@@ -46,9 +40,7 @@ class MonitorConfig(BaseModel):
     spaghetti_pause_threshold: float = 0.80
     alert_cooldown_s: float = 180.0
 
-    # Storage & notifications
-    reference_image_path: str = str(DEFAULT_DATA_DIR / "empty_bed.jpg")
-    back_wall_image_path: str = str(DEFAULT_DATA_DIR / "back_wall.jpg")
+    # Notifications
     discord_webhook_url: Optional[str] = None
     ntfy_url: Optional[str] = None
     generic_webhook_url: Optional[str] = None

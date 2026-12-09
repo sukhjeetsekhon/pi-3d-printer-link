@@ -56,23 +56,6 @@ EOF
     log_success "pi-link-monitor.service is running!"
     echo -e "Dashboard: ${COLOR_WHITE}http://${ts_ip}:8080${COLOR_RESET}"
     echo -e "MQTT Bus:  ${COLOR_WHITE}${ts_ip}:1883${COLOR_RESET} (topics: lab/p1s/#)"
-    echo -e "Next step: Clear the print bed and run ${COLOR_WHITE}sudo pi-link monitor calibrate${COLOR_RESET}"
-}
-
-calibrate_monitor_bed() {
-    local url="http://127.0.0.1:8080/api/calibrate"
-    log_info "Triggering empty-bed calibration..."
-    if command -v curl &>/dev/null; then
-        local resp=$(curl -sS -w "\n%{http_code}" -X POST "$url" 2>/dev/null || true)
-        local code=$(echo "$resp" | tail -n 1)
-        local body=$(echo "$resp" | sed '$d')
-        if [[ "$code" == "200" ]]; then
-            log_success "Empty-bed reference saved: $body"
-            return 0
-        fi
-    fi
-    log_error "Could not reach pi-link-monitor on 127.0.0.1:8080. Is pi-link-monitor.service running?"
-    return 1
 }
 
 show_monitor_status() {
@@ -89,14 +72,11 @@ run_monitor_command() {
         install)
             install_monitor_service
             ;;
-        calibrate)
-            calibrate_monitor_bed
-            ;;
         status)
             show_monitor_status
             ;;
         *)
-            echo "Usage: pi-link monitor <install|calibrate|status>"
+            echo "Usage: pi-link monitor <install|status>"
             exit 1
             ;;
     esac
