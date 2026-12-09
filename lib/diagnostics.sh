@@ -110,10 +110,17 @@ show_status_dashboard() {
     local ap_status=$(nmcli -t -f NAME,DEVICE,STATE c show --active | grep "pi-link-hotspot")
     if [[ -n "$ap_status" ]]; then
         local ap_dev=$(echo "$ap_status" | cut -d: -f2)
+        local ap_ssid=$(nmcli -g 802-11-wireless.ssid connection show pi-link-hotspot 2>/dev/null || echo "Bambu-Pi-Link")
         echo -e "  Status:    ${COLOR_GREEN}Broadcasting${COLOR_RESET} on interface ${ap_dev}"
-        echo -e "  Gateway:   ${COLOR_WHITE}192.168.4.1${COLOR_RESET} (SSID: Bambu-Pi-Link)"
+        echo -e "  Gateway:   ${COLOR_WHITE}192.168.4.1${COLOR_RESET} (SSID: ${ap_ssid})"
         local printer_ip=$(find_printer_ip)
         echo -e "  Bambu P1S: ${COLOR_CYAN}${printer_ip}${COLOR_RESET}"
+        if command -v nft &>/dev/null && nft list table ip "nm-shared-$ap_dev" &>/dev/null; then
+            if ! nft list chain ip "nm-shared-$ap_dev" filter_forward 2>/dev/null | grep -q 'iifname "tailscale0"'; then
+                echo -e "  Firewall:  ${COLOR_RED}WARNING: nm-shared-$ap_dev is blocking tailscale0!${COLOR_RESET}"
+                echo -e "             Fix: ${COLOR_WHITE}sudo nft insert rule ip nm-shared-$ap_dev filter_forward iifname \"tailscale0\" oifname \"$ap_dev\" accept${COLOR_RESET}"
+            fi
+        fi
     elif ip link show ppp0 &>/dev/null; then
         local ppp_ip=$(ip -4 addr show dev ppp0 2>/dev/null | grep -oP '(?<=inet\s)\d+(\.\d+){3}' | head -n 1)
         echo -e "  Status:    ${COLOR_GREEN}Active via ESP32-C5 USB-PPP Bridge${COLOR_RESET} (ppp0: ${ppp_ip:-10.64.64.1})"

@@ -3,13 +3,30 @@
 # lib/routing.sh - Linux Kernel IP Forwarding and NAT (nftables / iptables)
 # ==============================================================================
 
+ROUTING_SOURCE_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
+ROUTING_SCRIPT_DIR="$(cd "$(dirname "$ROUTING_SOURCE_PATH")/.." && pwd)"
 SYSCTL_CONF="/etc/sysctl.d/99-pi-link.conf"
+ROUTE_SERVICE_DST="/etc/systemd/system/pi-link-route.service"
+NM_DISPATCHER_DST="/etc/NetworkManager/dispatcher.d/99-pi-link-tailscale"
 
 enable_ip_forwarding() {
     log_info "Enabling Linux kernel IPv4 forwarding..."
     echo "net.ipv4.ip_forward=1" > "$SYSCTL_CONF"
     sysctl -p "$SYSCTL_CONF" >/dev/null 2>&1 || sysctl -w net.ipv4.ip_forward=1 >/dev/null
     log_success "IPv4 forwarding enabled."
+}
+
+allow_nm_shared_tailscale() {
+    if ! command -v nft &>/dev/null; then
+        return
+    fi
+    for tbl in $(nft list tables ip 2>/dev/null | awk '/nm-shared-/{print $3}'); do
+        local iface="${tbl#nm-shared-}"
+        if ! nft list chain ip "$tbl" filter_forward 2>/dev/null | grep -q 'iifname "tailscale0"'; then
+            nft insert rule ip "$tbl" filter_forward iifname "tailscale0" oifname "$iface" accept 2>/dev/null || true
+            log_success "Allowed tailscale0 -> $iface in nftables table $tbl."
+        fi
+    done
 }
 
 configure_nat() {
@@ -48,18 +65,11 @@ configure_nat() {
     fi
 
     # Allow Tailscale -> NetworkManager shared hotspot in nftables (nm-shared-* rejects new inbound connections by default)
-    if command -v nft &>/dev/null; then
-        for tbl in $(nft list tables ip 2>/dev/null | awk '/nm-shared-/{print $3}'); do
-            local iface="${tbl#nm-shared-}"
-            if ! nft list chain ip "$tbl" filter_forward 2>/dev/null | grep -q 'iifname "tailscale0"'; then
-                nft insert rule ip "$tbl" filter_forward iifname "tailscale0" oifname "$iface" accept 2>/dev/null || true
-                log_success "Allowed tailscale0 -> $iface in nftables table $tbl."
-            fi
-        done
+    allow_nm_shared_tailscale
 
-        # Persist across reboots / hotspot restarts via NetworkManager dispatcher
-        mkdir -p /etc/NetworkManager/dispatcher.d
-        cat > /etc/NetworkManager/dispatcher.d/99-pi-link-tailscale << 'EOF'
+    # Persist across hotspot restarts via NetworkManager dispatcher
+    mkdir -p /etc/NetworkManager/dispatcher.d
+    cat > "$NM_DISPATCHER_DST" << 'EOF'
 #!/bin/sh
 IFACE="$1"
 ACTION="$2"
@@ -69,11 +79,22 @@ if [ "$ACTION" = "up" ] && nft list table ip "nm-shared-$IFACE" >/dev/null 2>&1;
     fi
 fi
 EOF
-        chmod +x /etc/NetworkManager/dispatcher.d/99-pi-link-tailscale
+    chmod +x "$NM_DISPATCHER_DST"
+
+    # Persist across reboots via systemd
+    if [[ -f "$ROUTING_SCRIPT_DIR/systemd/pi-link-route.service" ]]; then
+        cp "$ROUTING_SCRIPT_DIR/systemd/pi-link-route.service" "$ROUTE_SERVICE_DST"
+        systemctl daemon-reload
+        systemctl enable --now pi-link-route.service
+        log_success "Enabled pi-link-route.service for reboot persistence."
     fi
 }
 
 teardown_routing() {
     log_info "Restoring sysctl and removing custom NAT rules..."
-    rm -f "$SYSCTL_CONF" /etc/NetworkManager/dispatcher.d/99-pi-link-tailscale
+    if systemctl list-unit-files | grep -q "pi-link-route.service"; then
+        systemctl disable --now pi-link-route.service 2>/dev/null || true
+    fi
+    rm -f "$SYSCTL_CONF" "$NM_DISPATCHER_DST" "$ROUTE_SERVICE_DST"
+    systemctl daemon-reload 2>/dev/null || true
 }

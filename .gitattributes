@@ -1,2 +1,8 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# Keep Unix scripts LF-only so Raspberry Pi bash never sees CRLF
+*.sh text eol=lf
+*.py text eol=lf
+*.service text eol=lf
+bin/pi-link text eol=lf

@@ -78,10 +78,12 @@ run_setup_wizard() {
     echo ""
     echo -e "${COLOR_CYAN}${COLOR_BOLD}=== Applying Configuration ===${COLOR_RESET}"
 
-    # 1. Setup Printer AP / ESP32-C5 Bridge
+    # 1. Setup Printer AP / ESP32-C5 Bridge (and clean up the opposite mode if switching)
     if [[ "$ap_iface" == "ppp0" || "$ap_iface" == "esp32" ]]; then
+        nmcli connection delete "pi-link-hotspot" 2>/dev/null || true
         configure_esp_ppp_bridge "$chosen_port"
     else
+        teardown_ppp_bridge
         configure_printer_hotspot "$ap_iface" "$ap_ssid" "$ap_pass" "$ap_channel"
     fi
 

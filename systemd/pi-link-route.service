@@ -1,12 +1,12 @@
 [Unit]
 Description=pi-link Kernel Routing and Tailscale Subnet Route Keeper
-After=network.target NetworkManager.service tailscaled.service
-Wants=NetworkManager.service tailscaled.service
+After=network-online.target NetworkManager.service tailscaled.service
+Wants=network-online.target NetworkManager.service tailscaled.service
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/bin/bash -c "sysctl -w net.ipv4.ip_forward=1 && if command -v iptables >/dev/null 2>&1; then iptables -t nat -C POSTROUTING -s 192.168.4.0/24 -j MASQUERADE 2>/dev/null || iptables -t nat -A POSTROUTING -s 192.168.4.0/24 -j MASQUERADE; fi"
+ExecStart=/bin/bash -c 'sysctl -w net.ipv4.ip_forward=1 >/dev/null; if command -v iptables >/dev/null 2>&1; then iptables -t mangle -C FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null || iptables -t mangle -A FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu; fi; if command -v nft >/dev/null 2>&1; then for tbl in $(nft list tables ip 2>/dev/null | awk "/nm-shared-/{print \$3}"); do iface="${tbl#nm-shared-}"; nft list chain ip "$tbl" filter_forward 2>/dev/null | grep -q "iifname \"tailscale0\"" || nft insert rule ip "$tbl" filter_forward iifname "tailscale0" oifname "$iface" accept 2>/dev/null || true; done; fi'
 
 [Install]
 WantedBy=multi-user.target
