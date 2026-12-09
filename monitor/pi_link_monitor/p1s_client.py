@@ -161,3 +161,23 @@ class P1SMqttClient:
         self._seq_id += 1
         logger.warning("Sending PAUSE command to Bambu P1S!")
         self._publish_cmd({"print": {"sequence_id": str(self._seq_id), "command": "pause"}})
+
+    def start_print(self, remote_filename: str, plate: int = 1) -> None:
+        """Starts a .gcode.3mf file already uploaded to the P1S SD card root (requires Developer Mode)."""
+        self._seq_id += 1
+        logger.info("Starting queued print on Bambu P1S: %s (plate %d)", remote_filename, plate)
+        self._publish_cmd({
+            "print": {
+                "sequence_id": str(self._seq_id),
+                "command": "project_file",
+                "param": f"Metadata/plate_{plate}.gcode",
+                "subtask_name": remote_filename,
+                "url": f"ftp:///{remote_filename}",
+                "use_ams": True,
+                "bed_leveling": True,
+                "flow_cali": False,
+                "vibration_cali": False,
+                "layer_inspect": False,
+                "timelapse": False,
+            }
+        })

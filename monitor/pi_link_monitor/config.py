@@ -45,6 +45,10 @@ class MonitorConfig(BaseModel):
     ntfy_url: Optional[str] = None
     generic_webhook_url: Optional[str] = None
 
+    # Print queue storage
+    queue_db_path: str = str(DEFAULT_DATA_DIR / "queue.db")
+    queue_files_dir: str = str(DEFAULT_DATA_DIR / "queue_files")
+
     @classmethod
     def load(cls, path: Path = DEFAULT_CONFIG_PATH) -> "MonitorConfig":
         if path.exists():

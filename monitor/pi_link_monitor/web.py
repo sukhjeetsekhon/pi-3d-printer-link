@@ -1,15 +1,20 @@
-"""FastAPI dashboard, REST API, and WebSocket server for pi-link-monitor."""
+"""FastAPI dashboard, REST API, print queue UI, and WebSocket server for pi-link-monitor."""
 
 from __future__ import annotations
 
 import asyncio
 from typing import TYPE_CHECKING
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, Response
+from pydantic import BaseModel
 
 if TYPE_CHECKING:
     from .app import MonitorService
+
+
+class MoveJobRequest(BaseModel):
+    direction: str
 
 
 DASHBOARD_HTML = """<!doctype html>
@@ -17,13 +22,14 @@ DASHBOARD_HTML = """<!doctype html>
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>pi-link Monitor | Bambu P1S</title>
+  <title>pi-link Monitor &amp; Queue | Bambu P1S</title>
   <style>
     :root { --bg: #0f172a; --card: #1e293b; --text: #f8fafc; --muted: #94a3b8; --ok: #22c55e; --warn: #f59e0b; --bad: #ef4444; --accent: #38bdf8; }
     body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); padding: 20px; }
-    .wrap { max-width: 1000px; margin: 0 auto; display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); }
+    .container { max-width: 1050px; margin: 0 auto; display: grid; gap: 16px; }
+    .wrap { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); }
     .card { background: var(--card); border-radius: 12px; padding: 16px; box-shadow: 0 4px 20px rgba(0,0,0,0.25); }
-    h1 { margin: 0 0 16px; font-size: 1.4rem; }
+    h1 { margin: 0; font-size: 1.4rem; }
     h2 { margin: 0 0 12px; font-size: 1.05rem; color: var(--accent); }
     .row { display: flex; justify-content: space-between; align-items: center; padding: 6px 0; border-bottom: 1px solid rgba(255,255,255,0.06); }
     .badge { padding: 2px 10px; border-radius: 999px; font-weight: 600; font-size: 0.85rem; background: #334155; }
@@ -33,18 +39,28 @@ DASHBOARD_HTML = """<!doctype html>
     img { width: 100%; display: block; border-radius: 8px; background: #020617; min-height: 180px; object-fit: cover; }
     .btns { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
     button { border: 0; border-radius: 8px; padding: 9px 13px; font-weight: 600; cursor: pointer; background: var(--accent); color: #0f172a; }
+    button.ok-btn { background: var(--ok); color: #052e16; }
     button.danger { background: var(--bad); color: white; }
+    button.secondary { background: #334155; color: var(--text); padding: 5px 9px; font-size: 0.8rem; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
     .muted { color: var(--muted); font-size: 0.85rem; margin-top: 8px; }
+    .dropzone { border: 2px dashed #475569; border-radius: 10px; padding: 14px; text-align: center; cursor: pointer; margin: 10px 0; }
+    .dropzone.drag { border-color: var(--accent); background: rgba(56,189,248,0.08); }
+    input[type=text] { background: #0f172a; color: var(--text); border: 1px solid #334155; border-radius: 8px; padding: 9px 12px; width: 220px; }
+    table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 0.9rem; }
+    th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid rgba(255,255,255,0.07); }
+    th { color: var(--muted); font-weight: 600; }
   </style>
 </head>
 <body>
-  <div style="max-width:1000px;margin:0 auto;">
-    <h1>pi-link Monitor &mdash; Bambu P1S</h1>
+  <div class="container">
+    <h1>pi-link Monitor &amp; Print Queue &mdash; Bambu P1S</h1>
     <div class="wrap">
       <div class="card">
         <h2>Chamber Camera</h2>
         <img id="cam" src="/api/snapshot.jpg" alt="P1S Camera Snapshot" />
         <div class="btns">
+          <button id="confirm-clear-btn" class="ok-btn" onclick="confirmClear()">Bed Cleared &mdash; Start Next</button>
           <button class="danger" onclick="postAction('/api/pause')">Pause Print</button>
         </div>
         <div id="action-msg" class="muted"></div>
@@ -58,8 +74,75 @@ DASHBOARD_HTML = """<!doctype html>
         <div class="row"><span>Spaghetti Detector</span><span id="spaghetti" class="badge">...</span></div>
       </div>
     </div>
+
+    <div class="card">
+      <h2>Print Queue</h2>
+      <form id="upload-form" onsubmit="uploadJob(event)">
+        <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
+          <input id="user-name" type="text" placeholder="Your name (e.g. Sukhjeet)" required />
+          <input id="file-input" type="file" accept=".3mf,.gcode,.gcode.3mf" required />
+          <button type="submit">Add to Queue</button>
+        </div>
+        <div id="dropzone" class="dropzone">Drag &amp; drop a <code>.gcode.3mf</code> file here, or choose above</div>
+      </form>
+      <table>
+        <thead>
+          <tr><th>#</th><th>User</th><th>File</th><th>Status</th><th>Actions</th></tr>
+        </thead>
+        <tbody id="queue-body"></tbody>
+      </table>
+    </div>
   </div>
   <script>
+    const dz = document.getElementById('dropzone');
+    const fi = document.getElementById('file-input');
+    dz.addEventListener('dragover', (e) => { e.preventDefault(); dz.classList.add('drag'); });
+    dz.addEventListener('dragleave', () => dz.classList.remove('drag'));
+    dz.addEventListener('drop', (e) => {
+      e.preventDefault();
+      dz.classList.remove('drag');
+      if (e.dataTransfer.files.length) {
+        fi.files = e.dataTransfer.files;
+        dz.textContent = 'Selected: ' + e.dataTransfer.files[0].name;
+      }
+    });
+
+    async function uploadJob(ev) {
+      ev.preventDefault();
+      const fd = new FormData();
+      fd.append('submitted_by', document.getElementById('user-name').value);
+      fd.append('file', fi.files[0]);
+      document.getElementById('action-msg').textContent = 'Uploading to queue...';
+      const r = await fetch('/api/queue/upload', { method: 'POST', body: fd });
+      const d = await r.json();
+      document.getElementById('action-msg').textContent = r.ok ? `Queued: ${d.job.filename}` : (d.detail || 'Upload failed');
+      fi.value = '';
+      dz.textContent = 'Drag & drop a .gcode.3mf file here, or choose above';
+      refresh();
+    }
+
+    async function confirmClear() {
+      document.getElementById('action-msg').textContent = 'Uploading next job to P1S and starting print...';
+      const r = await fetch('/api/queue/confirm-clear', { method: 'POST' });
+      const d = await r.json();
+      document.getElementById('action-msg').textContent = d.message || d.detail || JSON.stringify(d);
+      refresh();
+    }
+
+    async function moveJob(id, direction) {
+      await fetch(`/api/queue/${id}/move`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ direction }),
+      });
+      refresh();
+    }
+
+    async function deleteJob(id) {
+      await fetch(`/api/queue/${id}`, { method: 'DELETE' });
+      refresh();
+    }
+
     async function refresh() {
       const r = await fetch('/api/status');
       const d = await r.json();
@@ -76,8 +159,24 @@ DASHBOARD_HTML = """<!doctype html>
       spEl.textContent = `${d.spaghetti.stage.toUpperCase()} (${(d.spaghetti.rolling_avg * 100).toFixed(0)}%)`;
       spEl.className = 'badge ' + (d.spaghetti.stage === 'pause' ? 'bad' : d.spaghetti.stage === 'warn' ? 'warn' : 'ok');
 
+      document.getElementById('confirm-clear-btn').disabled = !d.can_start_next;
+
+      const tbody = document.getElementById('queue-body');
+      tbody.innerHTML = (d.queue || []).map((j, idx) => {
+        const cls = j.status === 'printing' ? 'ok' : j.status === 'failed' ? 'bad' : j.status === 'queued' ? 'warn' : '';
+        const controls = j.status === 'queued'
+          ? `<button class="secondary" onclick="moveJob(${j.id},'up')">▲</button>
+             <button class="secondary" onclick="moveJob(${j.id},'down')">▼</button>
+             <button class="secondary" onclick="deleteJob(${j.id})">✕</button>`
+          : (j.status === 'completed' || j.status === 'failed'
+              ? `<button class="secondary" onclick="deleteJob(${j.id})">✕</button>`
+              : '');
+        return `<tr><td>${idx + 1}</td><td>${j.submitted_by}</td><td>${j.filename}</td><td><span class="badge ${cls}">${j.status}</span></td><td>${controls}</td></tr>`;
+      }).join('') || '<tr><td colspan="5" class="muted">Queue is empty</td></tr>';
+
       document.getElementById('cam').src = '/api/snapshot.jpg?t=' + Date.now();
     }
+
     async function postAction(url) {
       const r = await fetch(url, { method: 'POST' });
       const d = await r.json();
@@ -114,6 +213,43 @@ def create_app(service: "MonitorService") -> FastAPI:
     def pause_print() -> dict:
         service.p1s.pause_print()
         return {"ok": True, "message": "Pause command sent to P1S"}
+
+    @app.post("/api/queue/upload")
+    async def upload_queue_job(
+        submitted_by: str = Form(...),
+        file: UploadFile = File(...),
+    ) -> dict:
+        if not file.filename:
+            raise HTTPException(status_code=400, detail="Missing filename")
+        content = await file.read()
+        if not content:
+            raise HTTPException(status_code=400, detail="Uploaded file is empty")
+        job = service.queue.enqueue(submitted_by, file.filename, content)
+        service._publish_queue_status()
+        return {"ok": True, "job": job}
+
+    @app.post("/api/queue/confirm-clear")
+    def confirm_bed_clear() -> dict:
+        ok, msg = service.confirm_bed_clear_and_start_next()
+        if not ok:
+            raise HTTPException(status_code=409, detail=msg)
+        return {"ok": True, "message": msg}
+
+    @app.post("/api/queue/{job_id}/move")
+    def move_queue_job(job_id: int, req: MoveJobRequest) -> dict:
+        ok = service.queue.move_job(job_id, req.direction)
+        if not ok:
+            raise HTTPException(status_code=400, detail="Cannot move job")
+        service._publish_queue_status()
+        return {"ok": True}
+
+    @app.delete("/api/queue/{job_id}")
+    def delete_queue_job(job_id: int) -> dict:
+        ok = service.queue.delete_job(job_id)
+        if not ok:
+            raise HTTPException(status_code=400, detail="Cannot delete job")
+        service._publish_queue_status()
+        return {"ok": True}
 
     @app.websocket("/ws")
     async def websocket_status(ws: WebSocket) -> None:

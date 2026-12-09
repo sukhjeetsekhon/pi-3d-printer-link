@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import time
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 import paho.mqtt.client as mqtt
 import requests
@@ -18,14 +18,16 @@ logger = logging.getLogger(__name__)
 class EventBus:
     """Publishes retained states to local Mosquitto and dispatches push notifications."""
 
-    def __init__(self, config: MonitorConfig) -> None:
+    def __init__(self, config: MonitorConfig, on_confirm_clear: Optional[Callable[[], None]] = None) -> None:
         self.config = config
+        self.on_confirm_clear = on_confirm_clear
         self._last_alert_ts: dict[str, float] = {}
         self._mqtt = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
         self._mqtt_connected = False
 
         self._mqtt.on_connect = self._on_connect
         self._mqtt.on_disconnect = self._on_disconnect
+        self._mqtt.on_message = self._on_message
 
     def start(self) -> None:
         try:
@@ -45,6 +47,14 @@ class EventBus:
         self._mqtt_connected = reason_code == 0
         if self._mqtt_connected:
             logger.info("Connected to local MQTT broker (%s:%s)", self.config.local_mqtt_host, self.config.local_mqtt_port)
+            confirm_topic = f"{self.config.local_mqtt_prefix.rstrip('/')}/queue/confirm_clear"
+            client.subscribe(confirm_topic)
+
+    def _on_message(self, client, userdata, msg) -> None:
+        payload = msg.payload.decode("utf-8", errors="ignore").strip().lower()
+        if payload in ("1", "true", "yes", "confirm", "start") and self.on_confirm_clear:
+            logger.info("Received MQTT confirm_clear trigger on %s", msg.topic)
+            self.on_confirm_clear()
 
     def _on_disconnect(self, client, userdata, disconnect_flags, reason_code, properties=None) -> None:
         self._mqtt_connected = False

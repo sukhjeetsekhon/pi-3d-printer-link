@@ -1,4 +1,4 @@
-"""Main orchestrator service tying P1S MQTTS, camera vision, and automation bus together."""
+"""Main orchestrator service tying P1S MQTTS, camera vision, print queue, and automation bus together."""
 
 from __future__ import annotations
 
@@ -14,7 +14,9 @@ import uvicorn
 from .camera import grab_frame
 from .config import DEFAULT_CONFIG_PATH, MonitorConfig
 from .events import EventBus
+from .ftps import upload_3mf_to_printer
 from .p1s_client import P1SMqttClient, PrinterTelemetry
+from .queue import PrintQueue
 from .vision.spaghetti import SpaghettiDetector, SpaghettiResult
 from .web import create_app
 
@@ -26,11 +28,12 @@ logger = logging.getLogger("pi_link_monitor")
 
 
 class MonitorService:
-    """Coordinates P1S telemetry, spaghetti detection, MQTT publishing, and alerts."""
+    """Coordinates P1S telemetry, spaghetti detection, print queue, MQTT, and alerts."""
 
     def __init__(self, config: MonitorConfig) -> None:
         self.config = config
-        self.events = EventBus(config)
+        self.events = EventBus(config, on_confirm_clear=self._handle_mqtt_confirm_clear)
+        self.queue = PrintQueue(config.queue_db_path, config.queue_files_dir)
         self.p1s = P1SMqttClient(
             printer_ip=config.printer_ip,
             serial=config.printer_serial,
@@ -53,8 +56,28 @@ class MonitorService:
         )
         self._prev_ready_to_remove = False
         self._prev_state = "UNKNOWN"
+        self._queue_lock = threading.Lock()
         self._stop_event = threading.Event()
         self._worker: Optional[threading.Thread] = None
+
+    def _handle_mqtt_confirm_clear(self) -> None:
+        threading.Thread(target=self.confirm_bed_clear_and_start_next, daemon=True).start()
+
+    def _publish_queue_status(self) -> None:
+        jobs = self.queue.list_jobs(include_done=False)
+        queued = [j for j in jobs if j["status"] == "queued"]
+        active = self.queue.active_printing_job()
+        next_job = queued[0] if queued else None
+        waiting_bed = bool(next_job and active is None and self.p1s.telemetry.gcode_state in ("IDLE", "FINISH", "FAILED", "UNKNOWN"))
+        self.events.publish_state(
+            "queue/status",
+            {
+                "queued_count": len(queued),
+                "waiting_bed_clear": waiting_bed,
+                "active_job": active,
+                "next_job": next_job,
+            },
+        )
 
     def _on_telemetry_update(self, t: PrinterTelemetry) -> None:
         ready = t.is_ready_to_remove(self.config.bed_cool_temp_c)
@@ -72,17 +95,65 @@ class MonitorService:
 
         if t.gcode_state == "RUNNING" and self._prev_state != "RUNNING":
             self.spaghetti_detector.reset()
+
+        if self._prev_state in ("RUNNING", "PREPARE", "PAUSE") and t.gcode_state in ("FINISH", "FAILED"):
+            active = self.queue.active_printing_job()
+            if active and active["status"] == "printing":
+                self.queue.mark_status(active["id"], "completed" if t.gcode_state == "FINISH" else "failed")
+                self._publish_queue_status()
+
         self._prev_state = t.gcode_state
 
         if ready and not self._prev_ready_to_remove:
+            nxt = self.queue.next_queued()
+            queue_note = (
+                f" Next in queue: {nxt['submitted_by']} ({nxt['filename']}). Confirm bed clear to start."
+                if nxt
+                else ""
+            )
             self.events.notify(
                 "ready_to_remove",
                 "Print Ready to Remove",
-                f"{t.subtask_name or 'Print'} finished and bed cooled to {t.bed_temper:.1f}°C.",
+                f"{t.subtask_name or 'Print'} finished and bed cooled to {t.bed_temper:.1f}°C.{queue_note}",
                 self.latest_snapshot_jpeg,
                 {"bed_temper": t.bed_temper},
             )
         self._prev_ready_to_remove = ready
+
+    def confirm_bed_clear_and_start_next(self) -> tuple[bool, str]:
+        if not self._queue_lock.acquire(blocking=False):
+            return False, "A queued job is already uploading/starting"
+        try:
+            state = self.p1s.telemetry.gcode_state
+            if state in ("RUNNING", "PREPARE", "PAUSE"):
+                return False, f"Printer is currently busy (state={state})"
+
+            job = self.queue.next_queued()
+            if not job:
+                return False, "No queued jobs waiting"
+
+            remote_name = f"queue_{job['id']}_{job['filename']}"
+            self.queue.mark_status(job["id"], "uploading")
+            self._publish_queue_status()
+
+            try:
+                upload_3mf_to_printer(
+                    self.config.printer_ip,
+                    self.config.access_code,
+                    job["file_path"],
+                    remote_name,
+                )
+                self.p1s.start_print(remote_name, plate=1)
+                self.queue.mark_status(job["id"], "printing")
+                self._publish_queue_status()
+                return True, f"Started '{job['filename']}' for {job['submitted_by']}"
+            except Exception as exc:
+                logger.error("Failed to start queued job %s: %s", job["id"], exc)
+                self.queue.mark_status(job["id"], "failed", error=str(exc))
+                self._publish_queue_status()
+                return False, f"Failed to start queued job: {exc}"
+        finally:
+            self._queue_lock.release()
 
     def _capture_frame(self) -> Optional[np.ndarray]:
         frame = grab_frame(self.config.camera_source, self.config.printer_ip, self.config.access_code)
@@ -133,6 +204,7 @@ class MonitorService:
     def start(self) -> None:
         self.events.start()
         self.p1s.start()
+        self._publish_queue_status()
         self._worker = threading.Thread(target=self._loop, daemon=True)
         self._worker.start()
 
@@ -143,11 +215,16 @@ class MonitorService:
 
     def get_status_dict(self) -> dict:
         t = self.p1s.telemetry
+        jobs = self.queue.list_jobs(include_done=True)
+        queued = [j for j in jobs if j["status"] == "queued"]
+        active = self.queue.active_printing_job()
         return {
             "mqtt_connected": self.p1s.connected,
             "telemetry": t.__dict__,
             "ready_to_remove": t.is_ready_to_remove(self.config.bed_cool_temp_c),
             "spaghetti": self.last_spaghetti_result.__dict__,
+            "queue": jobs,
+            "can_start_next": bool(queued and active is None and t.gcode_state in ("IDLE", "FINISH", "FAILED", "UNKNOWN")),
         }
 
 

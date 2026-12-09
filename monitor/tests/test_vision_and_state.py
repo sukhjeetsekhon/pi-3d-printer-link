@@ -8,6 +8,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from pi_link_monitor.p1s_client import PrinterTelemetry
+from pi_link_monitor.queue import PrintQueue
 from pi_link_monitor.vision.spaghetti import SpaghettiDetector
 
 
@@ -62,3 +63,25 @@ def test_yolo_and_classifier_output_parsing() -> None:
     # Binary classifier [1, 2]
     cls_out = np.array([[0.2, 0.8]], dtype=np.float32)
     assert abs(SpaghettiDetector.extract_probability([cls_out]) - 0.8) < 1e-5
+
+
+def test_print_queue_lifecycle(tmp_path: Path) -> None:
+    q = PrintQueue(tmp_path / "queue.db", tmp_path / "files")
+    j1 = q.enqueue("Alice", "benchy.gcode.3mf", b"3mf-data-1")
+    j2 = q.enqueue("Bob", "bracket.gcode.3mf", b"3mf-data-2")
+
+    assert q.next_queued()["id"] == j1["id"]
+
+    # Move Bob's job up ahead of Alice
+    assert q.move_job(j2["id"], "up") is True
+    assert q.next_queued()["id"] == j2["id"]
+
+    # Mark Bob's job printing & completed
+    q.mark_status(j2["id"], "printing")
+    assert q.active_printing_job()["id"] == j2["id"]
+    assert q.delete_job(j2["id"]) is False  # Cannot delete while printing
+
+    q.mark_status(j2["id"], "completed")
+    assert q.next_queued()["id"] == j1["id"]
+    assert q.delete_job(j1["id"]) is True
+    assert q.next_queued() is None
