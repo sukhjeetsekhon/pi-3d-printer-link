@@ -52,7 +52,9 @@ def upload_3mf_to_printer(
     remote = remote_filename.lstrip("/")
     try:
         with open(local_path, "rb") as fh:
-            ftp.storbinary(f"STOR {remote}", fh, blocksize=32768)
+            # Call FTP.storbinary directly to skip FTP_TLS's blocking conn.unwrap(),
+            # since Bambu's BBL-P003 FTP server does not send TLS close_notify on data sockets.
+            ftplib.FTP.storbinary(ftp, f"STOR {remote}", fh, blocksize=32768)
     finally:
         try:
             ftp.quit()
