@@ -24,8 +24,8 @@ class BedClearDetector:
     def __init__(
         self,
         reference_path: str | Path,
-        roi: tuple[float, float, float, float] = (0.20, 0.40, 0.82, 0.88),
-        diff_threshold: float = 0.08,
+        roi: tuple[float, float, float, float] = (0.15, 0.32, 0.85, 0.90),
+        diff_threshold: float = 0.015,
     ) -> None:
         self.reference_path = Path(reference_path)
         self.roi = roi
@@ -57,10 +57,7 @@ class BedClearDetector:
 
         crop = frame[y1:y2, x1:x2]
         gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
-        blurred = cv2.GaussianBlur(gray, (7, 7), 0)
-        # High-pass filter removes global/ambient lighting shifts (e.g. room lights, door reflections)
-        bg = cv2.GaussianBlur(blurred, (51, 51), 0)
-        return cv2.addWeighted(blurred, 1.0, bg, -1.0, 128)
+        return cv2.GaussianBlur(gray, (5, 5), 0).astype(np.float32)
 
     def check(self, frame: np.ndarray) -> BedClearResult:
         if self._ref_frame is None:
@@ -76,10 +73,14 @@ class BedClearDetector:
         if ref_proc.shape != cur_proc.shape:
             cur_proc = cv2.resize(cur_proc, (ref_proc.shape[1], ref_proc.shape[0]))
 
-        diff = cv2.absdiff(ref_proc, cur_proc)
-        _, mask = cv2.threshold(diff, 22, 255, cv2.THRESH_BINARY)
-        # Remove scattered single-pixel JPEG/PEI texture noise
-        kernel = np.ones((5, 5), np.uint8)
+        # Shift by median brightness so global room-light changes cancel out without squashing object contrast
+        median_delta = float(np.median(ref_proc)) - float(np.median(cur_proc))
+        cur_norm = np.clip(cur_proc + median_delta, 0, 255).astype(np.uint8)
+        ref_u8 = np.clip(ref_proc, 0, 255).astype(np.uint8)
+
+        diff = cv2.absdiff(ref_u8, cur_norm)
+        _, mask = cv2.threshold(diff, 28, 255, cv2.THRESH_BINARY)
+        kernel = np.ones((3, 3), np.uint8)
         mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
         changed_ratio = float(np.count_nonzero(mask)) / float(mask.size)
         is_clear = changed_ratio <= self.diff_threshold

@@ -106,7 +106,17 @@ class MonitorService:
         try:
             frame = grab_frame(self.config.camera_source, self.config.printer_ip, self.config.access_code)
             if frame is not None:
-                ok, buf = cv2.imencode(".jpg", frame)
+                h, w = frame.shape[:2]
+                x1, y1, x2, y2 = self.config.bed_roi
+                overlay = frame.copy()
+                cv2.rectangle(
+                    overlay,
+                    (int(x1 * w), int(y1 * h)),
+                    (int(x2 * w), int(y2 * h)),
+                    (56, 189, 248),
+                    2,
+                )
+                ok, buf = cv2.imencode(".jpg", overlay)
                 if ok:
                     self.latest_snapshot_jpeg = buf.tobytes()
             return frame
