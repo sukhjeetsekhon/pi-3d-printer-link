@@ -39,15 +39,7 @@ static u32_t ppp_output_cb(ppp_pcb *pcb, const void *data, u32_t len, void *ctx)
     return 0;
   }
   const uint8_t *bytes = static_cast<const uint8_t *>(data);
-  size_t sent = 0;
-  while (sent < len) {
-    size_t chunk = Serial.write(bytes + sent, len - sent);
-    if (chunk == 0) {
-      delay(1);
-      continue;
-    }
-    sent += chunk;
-  }
+  size_t sent = Serial.write(bytes, len);
   return static_cast<u32_t>(sent);
 }
 
@@ -114,8 +106,8 @@ void setup() {
 
   Serial.begin(921600);
   Serial.setTimeout(100);
-  Serial.setTxBufferSize(2048);
-  Serial.setRxBufferSize(2048);
+  Serial.setTxBufferSize(16384);
+  Serial.setRxBufferSize(8192);
 
   // Load SoftAP credentials from NVS (or fall back to defaults)
   prefs.begin("pilink", true);
@@ -175,7 +167,7 @@ void loop() {
       pppos_input_tcpip(ppp, rx_buf, n);
     }
   } else {
-    delay(1);
+    taskYIELD();
   }
 
   if (ppp_need_reconnect && ppp != nullptr) {
