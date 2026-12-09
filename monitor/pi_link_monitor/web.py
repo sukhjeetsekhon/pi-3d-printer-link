@@ -138,8 +138,8 @@ DASHBOARD_HTML = """<!doctype html>
       refresh();
     }
 
-    async function deleteJob(id) {
-      await fetch(`/api/queue/${id}`, { method: 'DELETE' });
+    async function deleteJob(id, force=false) {
+      await fetch(`/api/queue/${id}?force=${force ? 'true' : 'false'}`, { method: 'DELETE' });
       refresh();
     }
 
@@ -168,9 +168,7 @@ DASHBOARD_HTML = """<!doctype html>
           ? `<button class="secondary" onclick="moveJob(${j.id},'up')">▲</button>
              <button class="secondary" onclick="moveJob(${j.id},'down')">▼</button>
              <button class="secondary" onclick="deleteJob(${j.id})">✕</button>`
-          : (j.status === 'completed' || j.status === 'failed'
-              ? `<button class="secondary" onclick="deleteJob(${j.id})">✕</button>`
-              : '');
+          : `<button class="secondary" onclick="deleteJob(${j.id}, true)">✕</button>`;
         return `<tr><td>${idx + 1}</td><td>${j.submitted_by}</td><td>${j.filename}</td><td><span class="badge ${cls}">${j.status}</span></td><td>${controls}</td></tr>`;
       }).join('') || '<tr><td colspan="5" class="muted">Queue is empty</td></tr>';
 
@@ -244,8 +242,8 @@ def create_app(service: "MonitorService") -> FastAPI:
         return {"ok": True}
 
     @app.delete("/api/queue/{job_id}")
-    def delete_queue_job(job_id: int) -> dict:
-        ok = service.queue.delete_job(job_id)
+    def delete_queue_job(job_id: int, force: bool = False) -> dict:
+        ok = service.queue.delete_job(job_id, force=force)
         if not ok:
             raise HTTPException(status_code=400, detail="Cannot delete job")
         service._publish_queue_status()

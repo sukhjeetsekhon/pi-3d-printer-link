@@ -48,9 +48,11 @@ def upload_3mf_to_printer(
     ftp.connect(printer_ip, 990, timeout=timeout_s)
     ftp.login("bblp", access_code)
     ftp.prot_p()
+    ftp.set_pasv(True)
+    remote = remote_filename.lstrip("/")
     try:
         with open(local_path, "rb") as fh:
-            ftp.storbinary(f"STOR /{remote_filename}", fh, blocksize=32768)
+            ftp.storbinary(f"STOR {remote}", fh, blocksize=32768)
     finally:
         try:
             ftp.quit()

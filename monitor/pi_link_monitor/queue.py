@@ -50,6 +50,10 @@ class PrintQueue:
                 )
                 """
             )
+            # Recover any job left in 'uploading' if the service restarted mid-upload
+            conn.execute(
+                "UPDATE jobs SET status = 'failed', error = 'Interrupted during upload' WHERE status = 'uploading'"
+            )
             conn.commit()
 
     def enqueue(self, submitted_by: str, filename: str, content: bytes) -> dict[str, Any]:
@@ -105,10 +109,12 @@ class PrintQueue:
             conn.commit()
             return True
 
-    def delete_job(self, job_id: int) -> bool:
+    def delete_job(self, job_id: int, force: bool = False) -> bool:
         with self._lock, self._connect() as conn:
             row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
-            if row is None or row["status"] in ("uploading", "printing"):
+            if row is None:
+                return False
+            if not force and row["status"] == "printing":
                 return False
             conn.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
             conn.commit()
