@@ -46,7 +46,10 @@ DASHBOARD_HTML = """<!doctype html>
     .muted { color: var(--muted); font-size: 0.85rem; margin-top: 8px; }
     .dropzone { border: 2px dashed #475569; border-radius: 10px; padding: 14px; text-align: center; cursor: pointer; margin: 10px 0; }
     .dropzone.drag { border-color: var(--accent); background: rgba(56,189,248,0.08); }
-    input[type=text] { background: #0f172a; color: var(--text); border: 1px solid #334155; border-radius: 8px; padding: 9px 12px; width: 220px; }
+    input[type=text], input[type=number] { background: #0f172a; color: var(--text); border: 1px solid #334155; border-radius: 8px; padding: 9px 12px; width: 220px; }
+    input[type=number] { width: 65px; }
+    .opts { display: flex; gap: 14px; flex-wrap: wrap; align-items: center; margin-top: 10px; font-size: 0.9rem; color: var(--muted); }
+    .opts label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
     table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 0.9rem; }
     th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid rgba(255,255,255,0.07); }
     th { color: var(--muted); font-weight: 600; }
@@ -83,11 +86,19 @@ DASHBOARD_HTML = """<!doctype html>
           <input id="file-input" type="file" accept=".3mf,.gcode,.gcode.3mf" required />
           <button type="submit">Add to Queue</button>
         </div>
+        <div class="opts">
+          <label><input id="opt-ams" type="checkbox" checked /> Use AMS</label>
+          <label><input id="opt-abl" type="checkbox" checked /> Bed Leveling</label>
+          <label><input id="opt-tl" type="checkbox" /> Timelapse</label>
+          <label><input id="opt-flow" type="checkbox" /> Flow Calibration</label>
+          <label><input id="opt-vib" type="checkbox" /> Vibration Calibration</label>
+          <label>Plate <input id="opt-plate" type="number" min="1" max="20" value="1" /></label>
+        </div>
         <div id="dropzone" class="dropzone">Drag &amp; drop a <code>.gcode.3mf</code> file here, or choose above</div>
       </form>
       <table>
         <thead>
-          <tr><th>#</th><th>User</th><th>File</th><th>Status</th><th>Actions</th></tr>
+          <tr><th>#</th><th>User</th><th>File</th><th>Options</th><th>Status</th><th>Actions</th></tr>
         </thead>
         <tbody id="queue-body"></tbody>
       </table>
@@ -111,6 +122,12 @@ DASHBOARD_HTML = """<!doctype html>
       ev.preventDefault();
       const fd = new FormData();
       fd.append('submitted_by', document.getElementById('user-name').value);
+      fd.append('use_ams', document.getElementById('opt-ams').checked);
+      fd.append('bed_leveling', document.getElementById('opt-abl').checked);
+      fd.append('timelapse', document.getElementById('opt-tl').checked);
+      fd.append('flow_cali', document.getElementById('opt-flow').checked);
+      fd.append('vibration_cali', document.getElementById('opt-vib').checked);
+      fd.append('plate', document.getElementById('opt-plate').value || '1');
       fd.append('file', fi.files[0]);
       document.getElementById('action-msg').textContent = 'Uploading to queue...';
       const r = await fetch('/api/queue/upload', { method: 'POST', body: fd });
@@ -169,8 +186,14 @@ DASHBOARD_HTML = """<!doctype html>
              <button class="secondary" onclick="moveJob(${j.id},'down')">▼</button>
              <button class="secondary" onclick="deleteJob(${j.id})">✕</button>`
           : `<button class="secondary" onclick="deleteJob(${j.id}, true)">✕</button>`;
-        return `<tr><td>${idx + 1}</td><td>${j.submitted_by}</td><td>${j.filename}</td><td><span class="badge ${cls}">${j.status}</span></td><td>${controls}</td></tr>`;
-      }).join('') || '<tr><td colspan="5" class="muted">Queue is empty</td></tr>';
+        const optsList = [`P${j.plate || 1}`];
+        if (j.use_ams) optsList.push('AMS');
+        if (j.bed_leveling) optsList.push('ABL');
+        if (j.timelapse) optsList.push('Timelapse');
+        if (j.flow_cali) optsList.push('Flow');
+        if (j.vibration_cali) optsList.push('Vib');
+        return `<tr><td>${idx + 1}</td><td>${j.submitted_by}</td><td>${j.filename}</td><td class="muted">${optsList.join(' · ')}</td><td><span class="badge ${cls}">${j.status}</span></td><td>${controls}</td></tr>`;
+      }).join('') || '<tr><td colspan="6" class="muted">Queue is empty</td></tr>';
 
       document.getElementById('cam').src = '/api/snapshot.jpg?t=' + Date.now();
     }
@@ -215,6 +238,12 @@ def create_app(service: "MonitorService") -> FastAPI:
     @app.post("/api/queue/upload")
     async def upload_queue_job(
         submitted_by: str = Form(...),
+        use_ams: bool = Form(True),
+        bed_leveling: bool = Form(True),
+        flow_cali: bool = Form(False),
+        vibration_cali: bool = Form(False),
+        timelapse: bool = Form(False),
+        plate: int = Form(1),
         file: UploadFile = File(...),
     ) -> dict:
         if not file.filename:
@@ -222,7 +251,17 @@ def create_app(service: "MonitorService") -> FastAPI:
         content = await file.read()
         if not content:
             raise HTTPException(status_code=400, detail="Uploaded file is empty")
-        job = service.queue.enqueue(submitted_by, file.filename, content)
+        job = service.queue.enqueue(
+            submitted_by,
+            file.filename,
+            content,
+            use_ams=use_ams,
+            bed_leveling=bed_leveling,
+            flow_cali=flow_cali,
+            vibration_cali=vibration_cali,
+            timelapse=timelapse,
+            plate=plate,
+        )
         service._publish_queue_status()
         return {"ok": True, "job": job}
 

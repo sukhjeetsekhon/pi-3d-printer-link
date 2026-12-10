@@ -43,6 +43,12 @@ class PrintQueue:
                     filename TEXT NOT NULL,
                     file_path TEXT NOT NULL,
                     status TEXT NOT NULL DEFAULT 'queued',
+                    use_ams INTEGER NOT NULL DEFAULT 1,
+                    bed_leveling INTEGER NOT NULL DEFAULT 1,
+                    flow_cali INTEGER NOT NULL DEFAULT 0,
+                    vibration_cali INTEGER NOT NULL DEFAULT 0,
+                    timelapse INTEGER NOT NULL DEFAULT 0,
+                    plate INTEGER NOT NULL DEFAULT 1,
                     error TEXT,
                     created_at REAL NOT NULL,
                     started_at REAL,
@@ -50,13 +56,37 @@ class PrintQueue:
                 )
                 """
             )
+            # Migrate existing queue.db tables safely
+            for col_def in (
+                "use_ams INTEGER NOT NULL DEFAULT 1",
+                "bed_leveling INTEGER NOT NULL DEFAULT 1",
+                "flow_cali INTEGER NOT NULL DEFAULT 0",
+                "vibration_cali INTEGER NOT NULL DEFAULT 0",
+                "timelapse INTEGER NOT NULL DEFAULT 0",
+                "plate INTEGER NOT NULL DEFAULT 1",
+            ):
+                try:
+                    conn.execute(f"ALTER TABLE jobs ADD COLUMN {col_def}")
+                except sqlite3.OperationalError:
+                    pass
             # Recover any job left in 'uploading' if the service restarted mid-upload
             conn.execute(
                 "UPDATE jobs SET status = 'failed', error = 'Interrupted during upload' WHERE status = 'uploading'"
             )
             conn.commit()
 
-    def enqueue(self, submitted_by: str, filename: str, content: bytes) -> dict[str, Any]:
+    def enqueue(
+        self,
+        submitted_by: str,
+        filename: str,
+        content: bytes,
+        use_ams: bool = True,
+        bed_leveling: bool = True,
+        flow_cali: bool = False,
+        vibration_cali: bool = False,
+        timelapse: bool = False,
+        plate: int = 1,
+    ) -> dict[str, Any]:
         user = (submitted_by or "Anonymous").strip()[:64] or "Anonymous"
         safe_name = _sanitize_filename(filename)
         ts_ms = int(time.time() * 1000)
@@ -68,10 +98,26 @@ class PrintQueue:
             next_pos = int(row["max_pos"]) + 1
             cur = conn.execute(
                 """
-                INSERT INTO jobs (position, submitted_by, filename, file_path, status, created_at)
-                VALUES (?, ?, ?, ?, 'queued', ?)
+                INSERT INTO jobs (
+                    position, submitted_by, filename, file_path, status,
+                    use_ams, bed_leveling, flow_cali, vibration_cali, timelapse, plate,
+                    created_at
+                )
+                VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (next_pos, user, safe_name, str(dest_path), time.time()),
+                (
+                    next_pos,
+                    user,
+                    safe_name,
+                    str(dest_path),
+                    int(bool(use_ams)),
+                    int(bool(bed_leveling)),
+                    int(bool(flow_cali)),
+                    int(bool(vibration_cali)),
+                    int(bool(timelapse)),
+                    max(1, int(plate)),
+                    time.time(),
+                ),
             )
             conn.commit()
             job_id = cur.lastrowid

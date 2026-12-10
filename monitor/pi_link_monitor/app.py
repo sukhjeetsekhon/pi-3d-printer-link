@@ -143,7 +143,15 @@ class MonitorService:
                     job["file_path"],
                     remote_name,
                 )
-                self.p1s.start_print(remote_name, plate=1)
+                self.p1s.start_print(
+                    remote_name,
+                    plate=int(job.get("plate", 1)),
+                    use_ams=bool(job.get("use_ams", 1)),
+                    bed_leveling=bool(job.get("bed_leveling", 1)),
+                    flow_cali=bool(job.get("flow_cali", 0)),
+                    vibration_cali=bool(job.get("vibration_cali", 0)),
+                    timelapse=bool(job.get("timelapse", 0)),
+                )
                 self.queue.mark_status(job["id"], "printing")
                 self._publish_queue_status()
                 return True, f"Started '{job['filename']}' for {job['submitted_by']}"

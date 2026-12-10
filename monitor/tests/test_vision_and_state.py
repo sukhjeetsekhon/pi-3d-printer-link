@@ -68,7 +68,18 @@ def test_yolo_and_classifier_output_parsing() -> None:
 def test_print_queue_lifecycle(tmp_path: Path) -> None:
     q = PrintQueue(tmp_path / "queue.db", tmp_path / "files")
     j1 = q.enqueue("Alice", "benchy.gcode.3mf", b"3mf-data-1")
-    j2 = q.enqueue("Bob", "bracket.gcode.3mf", b"3mf-data-2")
+    j2 = q.enqueue(
+        "Bob",
+        "bracket.gcode.3mf",
+        b"3mf-data-2",
+        use_ams=False,
+        bed_leveling=False,
+        timelapse=True,
+        plate=2,
+    )
+
+    assert j1["use_ams"] == 1 and j1["bed_leveling"] == 1 and j1["timelapse"] == 0 and j1["plate"] == 1
+    assert j2["use_ams"] == 0 and j2["bed_leveling"] == 0 and j2["timelapse"] == 1 and j2["plate"] == 2
 
     assert q.next_queued()["id"] == j1["id"]
 
